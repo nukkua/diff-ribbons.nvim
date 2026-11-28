@@ -39,6 +39,9 @@ Focus events refresh the image when you return to the pane. Without graphics,
 under screen or over SSH, it draws aligned character ribbons. Set
 kitty = false to force character ribbons with your chosen compact setting.
 
+With a diff open, :DiffRibbonsStatus                 *:DiffRibbonsStatus*
+reports the active renderer and, for character ribbons, the fallback reason.
+
                                                  *diff-ribbons-attach*
 >lua
   local close = require("diff_ribbons").attach(before_win, after_win)

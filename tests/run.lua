@@ -83,6 +83,7 @@ do
   eq(kitty.target(), nil)
   eq({ kitty.tmux_size("xterm-kitty|1|10|21|on|3.5a\n") }, { 10, 21 })
   eq({ kitty.tmux_size("xterm-kitty|1|10|21||3.2a") }, { 10, 21 })
+  eq(select(3, kitty.tmux_size("xterm-kitty|1|10|21|off|3.5a")), "tmux allow-passthrough is not on")
   for _, info in ipairs({ "xterm-kitty|1|10|21|off|3.5a", "xterm-kitty|1|10|21||3.5a",
     "xterm-kitty|2|10|21|on|3.5a", "xterm-256color|1|10|21|on|3.5a", "xterm-kitty|1|0|21|on|3.5a" }) do
     eq(kitty.tmux_size(info), nil)
@@ -523,6 +524,44 @@ do
   vim.cmd("tabclose!")
   kitty.cell_size, kitty.send = cell_size, send
   api.nvim_set_hl(0, "DiffRibbonsMoved", { link = "DiffText" })
+end
+
+do
+  local kitty = require("diff_ribbons.kitty")
+  local cell_size, send = kitty.cell_size, kitty.send
+  local uploads = 0
+  kitty.cell_size = function() return 8, 20 end
+  kitty.send = function()
+    uploads = uploads + 1
+    return true
+  end
+  local before, after = pair({ "same", "end" }, { "same", "", "end" })
+  vim.wo[before].winbar, vim.wo[after].winbar = "HEAD", "local"
+  local close = assert(ribbons.attach(before, after))
+  local gap, buf = gutter()
+  wait_for(function() return uploads == 1 end)
+  local scratch = api.nvim_create_buf(false, true)
+  local float = api.nvim_open_win(scratch, false, {
+    relative = "editor", row = 9, col = 1, width = 5, height = 1, border = "single",
+  })
+  api.nvim_exec_autocmds("WinScrolled", {})
+  -- A notification below a one-line insertion must not turn it into glyphs.
+  wait_for(function() return uploads == 2 or #marks(buf, "Add") > 0 end)
+  eq(#marks(buf, "Add"), 0)
+  eq(api.nvim_exec2("DiffRibbonsStatus", { output = true }).output, "Diff ribbons: pixels (direct terminal)")
+  api.nvim_win_close(float, true)
+  -- The border, not the popup's content, touches the visible ribbon.
+  float = api.nvim_open_win(scratch, false, {
+    relative = "editor", row = 2, col = api.nvim_win_get_position(gap)[2], width = 5, height = 1, border = "single",
+  })
+  wait_for(function() return #marks(buf, "Add") > 0 end)
+  eq(api.nvim_exec2("DiffRibbonsStatus", { output = true }).output,
+    "Diff ribbons: characters (floating window overlaps the image)")
+  api.nvim_win_close(float, true)
+  wait_for(function() return uploads == 3 and #marks(buf, "Add") == 0 end)
+  close()
+  vim.cmd("tabclose!")
+  kitty.cell_size, kitty.send = cell_size, send
 end
 
 print("diff-ribbons: all tests passed")

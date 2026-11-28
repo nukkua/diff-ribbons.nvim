@@ -81,6 +81,9 @@ to the pane. With no graphics, under screen, or over SSH, the renderer uses
 aligned character ribbons. Set `kitty = false` to force character ribbons
 while retaining your chosen `compact` setting.
 
+If a curve looks stepped in Kitty, run `:DiffRibbonsStatus` with the diff
+open to see which renderer is active and why it fell back, if it did.
+
 The code blocks and their ribbons share backgrounds from your colorscheme:
 
 | Group | Default link |
