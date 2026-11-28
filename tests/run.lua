@@ -204,18 +204,11 @@ do
   wait_for(function() return uploaded ~= nil end)
   local placement = api.nvim_buf_get_extmarks(buf, image_ns, 0, -1, { details = true })
   local cells = api.nvim_win_get_width(gap) + 2
-  eq({ uploaded[2], uploaded[3], uploaded[4] }, { api.nvim_win_get_position(gap)[2] - 1, cells * 10, (#placement - 1) * 20 })
+  eq({ uploaded[2], uploaded[3], uploaded[4] }, { api.nvim_win_get_position(gap)[2] - 1, cells * 10, #placement * 20 })
   eq(placement[1][2], uploaded[1] - api.nvim_win_get_position(gap)[1])
-  local chip = api.nvim_buf_get_extmarks(buf, api.nvim_get_namespaces().diff_ribbons_actions, 0, -1, { details = true })[1]
-  local segments = vim.tbl_filter(function(mark) return mark[2] == chip[2] end, placement)
-  local col, end_col = chip[3], chip[3] + 3
-  local image_row = chip[2] - placement[1][2] + 1
-  eq(chip[4].virt_text[1][1], "< >")
-  eq(chip[2], 3) -- winbar row + the added line: the button sits under the ribbon, not on it
-  eq(#segments, 2)
-  eq({ segments[1][3], segments[2][3] }, { 0, end_col })
-  eq(segments[1][4].virt_text[1][1], kitty.placeholder(image_row, col))
-  eq(segments[2][4].virt_text[1][1], kitty.placeholder(image_row, cells - end_col, end_col + 1))
+  eq(api.nvim_get_namespaces().diff_ribbons_actions, nil) -- actions draw no clickable labels
+  eq(placement[1][3], 0)
+  eq(placement[1][4].virt_text[1][1], kitty.placeholder(1, cells))
   api.nvim_buf_set_lines(after_buf, 0, -1, false, { "same", "end" })
   api.nvim_exec_autocmds("TextChanged", { buffer = after_buf })
   wait_for(function() return #api.nvim_buf_get_extmarks(buf, image_ns, 0, -1, {}) == 0 end)
@@ -227,12 +220,11 @@ end
 
 do
   local before, after, base, result = pair({ "one", "old", "tail" }, { "one", "new", "tail" })
-  local action_ns = api.nvim_get_namespaces().diff_ribbons_actions
   local clicked
   local close = assert(ribbons.attach(after, before, { actions = { apply = function(hunk) clicked = hunk end } }))
-  eq(vim.fn.maparg("<LeftMouse>", "n"), "<Plug>(DiffRibbonsClick)")
+  eq(vim.fn.maparg("<LeftMouse>", "n"), "")
   local _, buf = gutter()
-  wait_for(function() return #api.nvim_buf_get_extmarks(buf, action_ns, 0, -1, {}) == 1 end)
+  wait_for(function() return #marks(buf, "Change") > 0 end)
   api.nvim_set_current_win(after)
   api.nvim_win_set_cursor(after, { 2, 0 })
   vim.cmd.DiffRibbonsApply()
@@ -246,7 +238,6 @@ do
   eq(api.nvim_buf_get_lines(local_buf, 0, -1, true), { "unrelated", "one", "old", "tail" })
   api.nvim_buf_delete(local_buf, { force = true })
   close()
-  eq(vim.fn.maparg("<LeftMouse>", "n"), "")
   vim.cmd("tabclose!")
 end
 
@@ -261,8 +252,7 @@ do
       apply = function(hunk) called = hunk end,
     } }))
     local _, buf = gutter()
-    local action_ns = api.nvim_get_namespaces().diff_ribbons_actions
-    wait_for(function() return #api.nvim_buf_get_extmarks(buf, action_ns, 0, -1, {}) == 1 end)
+    wait_for(function() return #api.nvim_buf_get_extmarks(buf, api.nvim_get_namespaces().diff_ribbons, 0, -1, {}) > 0 end)
     api.nvim_set_current_win(case[4] == 0 and before or after)
     api.nvim_win_set_cursor(0, { 1, 0 })
     vim.cmd.DiffRibbonsApply()
@@ -432,7 +422,6 @@ do
   local close = assert(ribbons.attach(after, before, { actions = { revert = function(hunk) called = hunk end } }))
   local gap, buf = gutter()
   wait_for(function() return #marks(buf, "Moved") > 0 end)
-  eq(#api.nvim_buf_get_extmarks(buf, api.nvim_get_namespaces().diff_ribbons_actions, 0, -1, {}), 2)
   api.nvim_set_current_win(after)
   api.nvim_win_set_cursor(0, { 10, 0 })
   vim.cmd.DiffRibbonsRevert()

@@ -32,13 +32,11 @@ Closing either pane also closes the gutter.
 
 ### Hunk actions
 
-When an integration supplies actions, click `>` to apply or `<` to revert
-the ribbon's hunk. With the cursor on a changed line, use `:DiffRibbonsApply`
-or `:DiffRibbonsRevert` without the mouse. The integration decides where the
-change goes; the renderer itself does not write or stage anything. A move
-connector is visual only: its source and destination remain separate hunks.
-If you already map `<LeftMouse>`, keep your mapping and use the keyboard
-commands, or map your click to `<Plug>(DiffRibbonsClick)` explicitly.
+When an integration supplies actions, put the cursor on a changed line and use
+`:DiffRibbonsApply` or `:DiffRibbonsRevert` on the ribbon's hunk. The
+integration decides where the change goes; the renderer itself does not write
+or stage anything. A move connector is visual only: its source and destination
+remain separate hunks.
 
 ```lua
 require("diff_ribbons").attach(before_win, after_win, {
@@ -93,7 +91,6 @@ The code blocks and their ribbons share backgrounds from your colorscheme:
 | `DiffRibbonsDelete` | `DiffDelete` |
 | `DiffRibbonsMoved` | `DiffText` |
 | `DiffRibbonsGutter` | `Normal` |
-| `DiffRibbonsAction` | `PmenuSel` |
 
 A moved ribbon uses its highlight's background, or its foreground if no
 background is set. Its code keeps the native add/delete highlights.

@@ -52,8 +52,8 @@ open a gutter. Closing either diff pane also closes the gutter.
 
                                                *diff-ribbons-actions*
 Pass { actions = { apply = callback, revert = callback } } as the
-third argument to attach() to show hunk controls. Click > to apply
-or < to revert. With the cursor on a changed line, use:
+third argument to attach() to enable hunk actions. With the cursor on a
+changed line, use:
 
   :DiffRibbonsApply                                    *:DiffRibbonsApply*
   :DiffRibbonsRevert                                   *:DiffRibbonsRevert*
@@ -73,7 +73,6 @@ The block and ribbon highlights link to the current colorscheme by default:
   DiffRibbonsDelete         DiffDelete
   DiffRibbonsMoved          DiffText
   DiffRibbonsGutter         Normal
-  DiffRibbonsAction         PmenuSel
 
 Set the background of any of these groups in your colorscheme, or set it
 after loading the colorscheme (for example, with |nvim_set_hl()|).
