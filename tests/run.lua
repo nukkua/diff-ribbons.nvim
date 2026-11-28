@@ -99,12 +99,20 @@ do
 end
 
 do
-  local before, after = pair({ "same", "removed" }, { "same" })
+  local before, after = pair({ "same", "one", "two", "three", "end" }, { "same", "end" })
   vim.wo[after].number = true
-  local diffopt, winhl = vim.o.diffopt, vim.wo[after].winhighlight
-  eq(ribbons.attach(before, after), nil)
-  eq(api.nvim_tabpage_list_wins(0), { before, after })
-  eq({ vim.o.diffopt, vim.wo[after].winhighlight, vim.wo[after].number }, { diffopt, winhl, true })
+  local diffopt = vim.o.diffopt
+  local close = assert(ribbons.attach(before, after))
+  local gap, buf = gutter()
+  wait_for(function() return #marks(buf, "Delete") > 0 end)
+  eq(api.nvim_tabpage_list_wins(0), { before, gap, after })
+  eq({ vim.o.diffopt, vim.wo[after].number }, { diffopt, true })
+  assert(api.nvim_win_text_height(after, { start_row = 1, end_row = 1, end_vcol = 0 }).fill > 0)
+  for _, mark in ipairs(marks(buf, "Delete")) do
+    local virt = mark[4].virt_text
+    assert(not virt or not ("▘▝▖▌▞▛▗▚▐▜▙▟"):find(virt[1][1], 1, true), "fallback used compact-mode quadrants")
+  end
+  close()
   vim.cmd("tabclose!")
 end
 

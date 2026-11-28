@@ -8,7 +8,8 @@ panes still use native diff highlighting, navigation, and editing.
 Inspired by [Zonvie's diff ribbons](https://github.com/akiyosi/zonvie/tree/main/contrib/shaders#diff_ribbonsglsl).
 In Kitty or WezTerm on Linux, ribbons are drawn at pixel resolution with smooth
 edges and hairline outlines that continue over the highlighted code. Other
-terminals and GUIs keep the plain native diff by default. No Zonvie required.
+terminals and GUIs use the original character ribbons with native diff
+alignment and filler. No Zonvie required.
 
 ## Install and configure
 
@@ -21,25 +22,26 @@ vim.pack.add({ "https://github.com/nukkua/diff-ribbons.nvim" })
 Petal and Sepal pick it up when installed on the runtime path. For your own
 integration, call `require("diff_ribbons").attach(before_win, after_win)` after
 turning on native diff mode in two adjacent, side-by-side splits. It returns a
-function to close the gutter, or `nil` if it leaves the native diff unchanged.
+function to close the gutter, or `nil` if it cannot open a gutter.
 Closing either pane also closes the gutter.
 
 ```lua
 require("diff_ribbons").setup({ width = 9, compact = true, kitty = true })
 ```
 
-`width` is the number of gutter columns (3–25). `compact` temporarily removes
+`width` is the number of gutter columns (3–25). In the pixel view, `compact` temporarily removes
 `filler` and `linematch` (which implies filler) from Neovim's global `diffopt`
 while an attached two-pane diff is the active tab. It hides the right pane's
 number, sign, fold and status columns so the ribbons can meet the code. The
 plugin restores `diffopt` when you leave the tab and the columns when the gutter
-closes. Set `compact = false` to retain native alignment and columns.
+closes. Set `compact = false` to use aligned character ribbons even in Kitty
+or WezTerm.
 
 The pixel renderer activates automatically for compact diffs in direct Kitty
 and WezTerm sessions on Linux (x86-64 or arm64) with `termguicolors`. Under
 tmux or screen, over SSH, or when terminal cell pixel dimensions are
-unavailable, the plugin leaves the native diff untouched. If you explicitly
-want terminal-cell ribbons instead, set `kitty = false` to opt in to glyphs.
+unavailable, it uses aligned character ribbons. Set `kitty = false` to
+force character ribbons while retaining your chosen `compact` setting.
 
 The code blocks and their ribbons share backgrounds from your colorscheme:
 

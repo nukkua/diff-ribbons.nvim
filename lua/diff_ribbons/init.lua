@@ -273,7 +273,7 @@ local function half(top, bottom, edge, bit)
   return (covers(edge) and bit or 0) + (covers(edge + 0.5) and bit * 4 or 0)
 end
 
-local function raster(changes, cells, height)
+local function raster(changes, cells, height, compact_view)
   local grid = {}
   for _, h in ipairs(changes) do
     local a, b, c, d = unpack(h)
@@ -281,10 +281,13 @@ local function raster(changes, cells, height)
     for x = 1, cells do
       local pos = (x - 1) / (cells - 1)
       local top, bottom = ribbon_at(a, b, c, d, pos)
-      local delta = 0.25 / (cells - 1)
-      local lt, lb = ribbon_at(a, b, c, d, math.max(0, pos - delta))
-      local rt, rb = ribbon_at(a, b, c, d, math.min(1, pos + delta))
-      local angled = x > 1 and x < cells and math.max(math.abs(lt - rt), math.abs(lb - rb)) >= 0.25
+      local lt, lb, rt, rb, angled
+      if compact_view and x > 1 and x < cells then
+        local delta = 0.25 / (cells - 1)
+        lt, lb = ribbon_at(a, b, c, d, pos - delta)
+        rt, rb = ribbon_at(a, b, c, d, pos + delta)
+        angled = math.max(math.abs(lt - rt), math.abs(lb - rb)) >= 0.25
+      end
       local first = angled and math.min(lt, rt) or top
       local last = angled and math.max(lb, rb) or bottom
       for y = math.max(1, math.floor(first) + 1), math.min(height, math.ceil(last)) do
@@ -323,7 +326,7 @@ local function glyph(group, start, stop, diagonal, unicode)
 end
 
 local function paint(s, grid, cells, height)
-  local unicode = vim.fn.strdisplaywidth("▁━▞") == 3
+  local unicode = vim.fn.strdisplaywidth("▁━") == 2 and (not s.compact or vim.fn.strdisplaywidth("▞") == 1)
   if s.cells == cells and s.height == height and s.palette == palette_version and s.unicode == unicode
     and vim.deep_equal(s.grid, grid) then return end
   if s.cells ~= cells or s.height ~= height then
@@ -356,6 +359,7 @@ local gutter_hl = "Normal:DiffRibbonsGutter,NormalNC:DiffRibbonsGutter,EndOfBuff
 
 local function surface(s, cells, height)
   local row, col = text_top(s.win), api.nvim_win_get_position(s.win)[2]
+  if not s.compact then return cells, row end
   if col == 0 or col + cells >= vim.o.columns then
     if s.overlay and api.nvim_win_is_valid(s.overlay) then api.nvim_win_close(s.overlay, true) end
     return cells, row
@@ -445,7 +449,7 @@ local function redraw(s)
   local changes = bands(s.hunks, left, right)
   if not paint_pixels(s, changes, cells, origin, height) then
     kitty.clear(s)
-    paint(s, raster(changes, cells, height), cells, height)
+    paint(s, raster(changes, cells, height, s.compact), cells, height)
   end
 end
 
@@ -496,19 +500,19 @@ function M.attach(before, after)
   if api.nvim_win_get_tabpage(before) ~= tab or api.nvim_win_get_tabpage(after) ~= tab then return end
   if not vim.wo[before].diff or not vim.wo[after].diff then return end
   if active[before] and active[before].after == after then return active[before].close end
-  if use_kitty and not kitty.cell_size() then return end
   local p, q = api.nvim_win_get_position(before), api.nvim_win_get_position(after)
   local left, right, reversed = before, after, false
   if p[2] > q[2] then left, right, p, q, reversed = after, before, q, p, true end
   local lw, rw = api.nvim_win_get_width(left), api.nvim_win_get_width(right)
   if p[1] ~= q[1] or p[2] + lw + 1 ~= q[2] or lw + rw < width + 49 then return end
+  local pixel = compact and use_kitty and kitty.cell_size() ~= nil
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
   vim.bo[buf].undolevels = -1
   local ok, win = pcall(api.nvim_open_win, buf, false, { split = "right", win = left, width = width, noautocmd = true })
   if not ok then api.nvim_buf_delete(buf, { force = true }); return end
-  local s = { before = before, after = after, left = left, right = right, reversed = reversed, compact = compact,
-    kitty = compact and use_kitty,
+  local s = { before = before, after = after, left = left, right = right, reversed = reversed,
+    compact = compact and (pixel or not use_kitty), kitty = pixel,
     tab = tab, win = win, buf = buf, group = api.nvim_create_augroup("DiffRibbons" .. win, { clear = true }) }
   active[before] = s
   s.close = function() detach(s) end
