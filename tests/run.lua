@@ -1,0 +1,132 @@
+vim.opt.rtp:prepend(vim.fn.getcwd())
+vim.o.columns = 120
+local api = vim.api
+local ribbons = require("diff_ribbons")
+local ns = api.nvim_get_namespaces().diff_ribbons
+
+local function eq(a, b)
+  assert(vim.deep_equal(a, b), "expected " .. vim.inspect(b) .. ", got " .. vim.inspect(a))
+end
+
+local function wait_for(f)
+  assert(vim.wait(1000, f, 10), "timed out waiting for ribbons")
+end
+
+local function pane(lines)
+  api.nvim_buf_set_lines(0, 0, -1, false, lines)
+  vim.cmd.diffthis()
+  return api.nvim_get_current_win(), api.nvim_get_current_buf()
+end
+
+local function pair(old, new)
+  vim.cmd.tabnew()
+  local before, old_buf = pane(old)
+  vim.cmd("rightbelow vnew")
+  local after, new_buf = pane(new)
+  return before, after, old_buf, new_buf
+end
+
+local function gutter()
+  local win = api.nvim_tabpage_list_wins(0)[2]
+  assert(win and not vim.wo[win].diff, "no central gutter")
+  return win, api.nvim_win_get_buf(win)
+end
+
+local function marks(buf, group)
+  local name = "DiffRibbons" .. group
+  return vim.tbl_filter(function(m)
+    local d = m[4]
+    return d.hl_group == name or (d.virt_text and vim.startswith(d.virt_text[1][2], name))
+  end,
+    api.nvim_buf_get_extmarks(buf, ns, 0, -1, { details = true }))
+end
+
+do
+  local before, after = pair({ "start", "one", "two", "three", "four", "five", "end" }, { "start", "end" })
+  assert(ribbons.attach(before, after))
+  local gap, buf = gutter()
+  local tip
+  wait_for(function()
+    tip = vim.iter(marks(buf, "Delete")):find(function(m) return m[3] == api.nvim_win_get_width(gap) - 1 end)
+    return tip ~= nil
+  end)
+  eq(tip[4].virt_text[1][1], "━")
+  vim.cmd("tabclose!")
+end
+
+do
+  local old = { "start", "same one", "old content", "stable", "gone one", "gone two", "end" }
+  local new = { "start", "addition one", "addition two", "same one", "new content", "stable", "end" }
+  local before, after, before_buf, after_buf = pair(old, new)
+  vim.wo[before].winhighlight = "Normal:Comment,DiffAdd:Error"
+  local diffopt = vim.o.diffopt
+  local close = assert(ribbons.attach(before, after))
+  eq(ribbons.attach(before, after), close)
+  local gap, buf = gutter()
+  eq(api.nvim_get_current_win(), after)
+  eq(api.nvim_win_get_width(gap), 9)
+  assert(math.abs(api.nvim_win_get_width(before) - api.nvim_win_get_width(after)) <= 2)
+  assert(vim.wo[before].winhighlight:find("DiffAdd:DiffRibbonsDelete", 1, true))
+  assert(vim.wo[before].winhighlight:find("Normal:Comment", 1, true))
+  assert(vim.wo[after].winhighlight:find("DiffAdd:DiffRibbonsAdd", 1, true))
+  wait_for(function() return #marks(buf, "Add") > 0 end)
+  assert(#marks(buf, "Delete") > 0, "deleted lines had no ribbon")
+  assert(#marks(buf, "Change") > 0, "replaced line had no ribbon")
+  assert(vim.iter(marks(buf, "Add")):any(function(m) return m[4].virt_text ~= nil end), "taper lacked sub-cell edges")
+  eq(vim.o.diffopt, diffopt)
+  eq(api.nvim_buf_get_lines(before_buf, 0, -1, false), old)
+  eq(api.nvim_buf_get_lines(after_buf, 0, -1, false), new)
+
+  vim.cmd.wincmd("h")
+  eq(api.nvim_get_current_win(), before)
+  vim.cmd.wincmd("l")
+  eq(api.nvim_get_current_win(), after)
+
+  api.nvim_buf_set_lines(after_buf, 0, -1, false, old)
+  api.nvim_exec_autocmds("TextChanged", { buffer = after_buf })
+  wait_for(function() return #api.nvim_buf_get_extmarks(buf, ns, 0, -1, {}) == 0 end)
+  close()
+  close()
+  eq(api.nvim_win_is_valid(gap), false)
+  eq(vim.wo[before].winhighlight, "Normal:Comment,DiffAdd:Error")
+  eq(vim.wo[after].winhighlight, "")
+  eq(vim.wo[before].diff and vim.wo[after].diff, true)
+  vim.cmd("tabclose!")
+end
+
+do
+  local before, after = pair({ "same" }, { "same", "added", "another" })
+  ribbons.setup({ width = 13 })
+  assert(ribbons.attach(after, before))
+  local gap, buf = gutter()
+  eq(api.nvim_win_get_width(gap), 13)
+  wait_for(function() return #marks(buf, "Delete") > 0 end)
+  eq(#marks(buf, "Add"), 0)
+  api.nvim_win_close(before, true)
+  wait_for(function() return not api.nvim_win_is_valid(gap) end)
+  vim.cmd("tabclose!")
+end
+
+do
+  local before, after = pair({ "before" }, { "after" })
+  vim.cmd("rightbelow vnew")
+  api.nvim_win_set_width(0, 85)
+  assert(api.nvim_win_get_width(before) + api.nvim_win_get_width(after) < 62)
+  eq(ribbons.attach(before, after), nil)
+  vim.cmd("tabclose!")
+end
+
+do
+  vim.cmd.colorscheme("habamax")
+  eq(api.nvim_get_hl(0, { name = "DiffRibbonsAdd" }).link, "DiffAdd")
+  local group = api.nvim_create_augroup("TestRibbonColors", { clear = true })
+  api.nvim_create_autocmd("ColorScheme", {
+    group = group, callback = function() api.nvim_set_hl(0, "DiffRibbonsAdd", { bg = "#12ab34" }) end,
+  })
+  vim.cmd.colorscheme("morning")
+  eq(api.nvim_get_hl(0, { name = "DiffRibbonsAdd" }).bg, 0x12ab34)
+  eq(api.nvim_get_hl(0, { name = "DiffRibbonsDelete" }).link, "DiffDelete")
+  wait_for(function() return api.nvim_get_hl(0, { name = "DiffRibbonsAddInk" }).fg == 0x12ab34 end)
+end
+
+print("diff-ribbons: all tests passed")
