@@ -1,0 +1,38 @@
+*diff-ribbons.txt*         Block connectors for side-by-side Neovim diffs
+
+                                                        *diff-ribbons*
+Requires Neovim 0.12+. Petal and Sepal can use the plugin when it is on the
+|runtimepath|. Ribbons draw with terminal cells and partial block glyphs;
+they do not change native diff alignment, navigation, or editing.
+
+                                                  *diff-ribbons-setup*
+>lua
+  require("diff_ribbons").setup({ width = 9 })
+<
+The width is in columns and can be 3 to 25. It applies to newly opened
+gutters. Adjacent vertical splits must have enough width for the gutter.
+
+                                                 *diff-ribbons-attach*
+>lua
+  local close = require("diff_ribbons").attach(before_win, after_win)
+<
+Both windows must already be in native diff mode in the current tab. The
+return value is a function that closes the gutter, or nil when it cannot
+be opened. Closing either diff pane also closes the gutter.
+
+                                             *diff-ribbons-highlights*
+The block and ribbon highlights link to the current colorscheme by default:
+
+  DiffRibbonsAdd            DiffAdd
+  DiffRibbonsChange         DiffChange
+  DiffRibbonsDelete         DiffDelete
+  DiffRibbonsGutter         Normal
+
+Set the background of any of these groups in your colorscheme, or set it
+after loading the colorscheme (for example, with |nvim_set_hl()|).
+
+Native diff remains available for buffers over 25,000 lines or 2 MiB, but
+no ribbons are computed for those buffers. External diff and diff anchors
+may not match the gutter's pairing.
+
+vim:tw=78:ts=8:ft=help:norl:

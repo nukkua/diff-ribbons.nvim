@@ -1,0 +1,52 @@
+# diff-ribbons.nvim
+
+See which blocks correspond across two Neovim diff windows. Colored ribbons
+connect changes across the center gutter and narrow to a point for an insertion
+or deletion. The panes still use native diff mode, including its alignment,
+highlighting, navigation, and editing.
+
+Inspired by [Zonvie's diff ribbons](https://github.com/akiyosi/zonvie/tree/main/contrib/shaders#diff_ribbonsglsl).
+This plugin draws in terminal cells, not with a shader, so it works in Neovim's
+TUI and GUIs without requiring Zonvie. Partial block glyphs make the taper
+smoother within terminal cells, but this is not a pixel shader and does not
+remove native diff filler.
+
+## Install and configure
+
+Requires Neovim 0.12+. Install with the plugin manager you already use:
+
+```lua
+vim.pack.add({ "https://github.com/nukkua/diff-ribbons.nvim" })
+```
+
+Petal and Sepal pick it up when installed on the runtime path. For your own
+integration, call `require("diff_ribbons").attach(before_win, after_win)` after
+turning on native diff mode in two adjacent, side-by-side splits. It returns a
+function to close the gutter, or `nil` if the layout has insufficient space.
+Closing either pane also closes the gutter.
+
+```lua
+require("diff_ribbons").setup({ width = 9 }) -- columns; 3 to 25
+```
+
+The code blocks and their ribbons share backgrounds from your colorscheme:
+
+| Group | Default link |
+| --- | --- |
+| `DiffRibbonsAdd` | `DiffAdd` |
+| `DiffRibbonsChange` | `DiffChange` |
+| `DiffRibbonsDelete` | `DiffDelete` |
+| `DiffRibbonsGutter` | `Normal` |
+
+A colorscheme can define these groups directly. Otherwise, to override one,
+set it after loading your colorscheme (or in your own `ColorScheme` handler):
+
+```lua
+vim.api.nvim_set_hl(0, "DiffRibbonsDelete", { bg = "#542f38" })
+```
+
+For very large buffers (over 25,000 lines or 2 MiB per side), native diff works
+but the gutter doesn't compute ribbons. The gutter follows the internal diff
+options; custom external diff or diff anchors may differ from its pairing.
+
+Run the tests with `nvim -l tests/run.lua`.
