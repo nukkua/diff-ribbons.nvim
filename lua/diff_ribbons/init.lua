@@ -9,12 +9,14 @@ local use_kitty = true
 local compact_owner
 local ns = api.nvim_create_namespace("diff_ribbons")
 local image_ns = api.nvim_create_namespace("diff_ribbons_images")
+local action_ns = api.nvim_create_namespace("diff_ribbons_actions")
 local groups = {
   DiffRibbonsAdd = "DiffAdd",
   DiffRibbonsChange = "DiffChange",
   DiffRibbonsDelete = "DiffDelete",
   DiffRibbonsMoved = "DiffText",
   DiffRibbonsGutter = "Normal",
+  DiffRibbonsAction = "PmenuSel",
 }
 local palette, pixel_palette, palette_version = {}, {}, 0
 
@@ -26,7 +28,7 @@ local function colors()
   local bg = gutter.reverse and gutter.fg or gutter.bg
   local ctermbg = gutter.reverse and gutter.ctermfg or gutter.ctermbg
   for name in pairs(groups) do
-    if name ~= "DiffRibbonsGutter" then
+    if name ~= "DiffRibbonsGutter" and name ~= "DiffRibbonsAction" then
       local h = resolved(name)
       local ink = h.reverse and h.fg or h.bg
       local ctermink = h.reverse and h.ctermfg or h.ctermbg
@@ -249,7 +251,7 @@ local function bands(changes, left, right)
       local group = h.kind or (h[2] == 0 and "DiffRibbonsAdd"
         or h[4] == 0 and "DiffRibbonsDelete" or "DiffRibbonsChange")
       local old_end, new_end = h[1] + h[2] - 1, h[3] + h[4] - 1
-      result[#result + 1] = { a, b, c, d, group = group,
+      result[#result + 1] = { a, b, c, d, group = group, hunk = h,
         lt = aa == 0 and h[2] > 0 and h[1] >= left.first,
         lb = aa == 0 and h[2] > 0 and old_end <= left.last,
         rt = cc == 0 and h[4] > 0 and h[3] >= right.first,
@@ -344,6 +346,7 @@ local function paint(s, grid, cells, height)
     and s.palette == palette_version and s.unicode == unicode
     and vim.deep_equal(s.grid, grid) then return end
   if s.cells ~= cells or s.height ~= height or s.painted_padding ~= padding then
+    s.action_padding = nil
     vim.bo[s.buf].modifiable = true
     local lines = {}
     local line = string.rep(" ", cells)
@@ -406,14 +409,54 @@ local function clear_pixels(s)
   s.placeholders = nil
 end
 
+local function buttons(changes, cells, height, actions)
+  local out = {}
+  if not actions or vim.o.diffexpr ~= "" then return out end
+  local label = actions.revert and actions.apply and "< >" or actions.apply and ">" or "<"
+  local col = math.floor((cells - #label) / 2)
+  for _, change in ipairs(changes) do
+    local top, bottom = ribbon_at(change[1], change[2], change[3], change[4], 0.5)
+    local first, last = math.max(0, math.floor(top)), math.min(height - 1, math.ceil(bottom) - 1)
+    if first <= last then
+      local row = math.max(first, math.min(last, math.floor((top + bottom) / 2)))
+      if not out[row] then out[row] = { col = col, label = label, hunk = change.hunk } end
+    end
+  end
+  return out
+end
+
+local function paint_buttons(s, layout)
+  if s.action_padding == s.padding and vim.deep_equal(s.buttons, layout) then return end
+  s.buttons, s.action_padding = layout, s.padding
+  api.nvim_buf_clear_namespace(s.buf, action_ns, 0, -1)
+  for row, button in pairs(layout) do
+    api.nvim_buf_set_extmark(s.buf, action_ns, s.padding + row, button.col, {
+      virt_text = { { button.label, "DiffRibbonsAction" } }, virt_text_pos = "overlay", priority = 200,
+    })
+  end
+end
+
 local function place_pixels(s, first, rows, cells)
   local hl = "DiffRibbonsImage" .. s.win
   api.nvim_set_hl(0, hl, { fg = s.virtual_id })
   api.nvim_buf_clear_namespace(s.buf, image_ns, 0, -1)
   for i = 1, rows do
-    api.nvim_buf_set_extmark(s.buf, image_ns, s.padding + first + i - 1, 0, {
-      virt_text = { { kitty.placeholder(i, cells), hl } }, virt_text_pos = "overlay", hl_mode = "replace",
-    })
+    local row = first + i - 1
+    local button = s.next_buttons and s.next_buttons[row]
+    local function place(col, count)
+      if count == 0 then return end
+      api.nvim_buf_set_extmark(s.buf, image_ns, s.padding + row, col, {
+        virt_text = { { kitty.placeholder(i, count, col > 0 and col + 1 or nil), hl } },
+        virt_text_pos = "overlay", hl_mode = "replace",
+      })
+    end
+    if button then
+      local stop = button.col + #button.label
+      place(0, button.col)
+      place(stop, cells - stop)
+    else
+      place(0, cells)
+    end
   end
   s.placeholders = true
 end
@@ -445,6 +488,7 @@ local function paint_pixels(s, changes, cells, origin, height)
   local width_px, height_px = (right - left) * cw, rows * ch
   if left > gap or gap + cells > right or width_px * height_px > 8 * 1024 * 1024 then return end
   local key = { changes, cw, ch, left, right, gap, cells, origin, height, palette_version, target.tmux }
+  if target.tmux then key[12] = s.next_buttons end
   if vim.deep_equal(s.image_key, key) then return true end
   local raw = kitty.bitmap(changes, cells * cw, height_px, (gap - left) * cw,
     (right - gap - cells) * cw, ch, pixel_palette, row)
@@ -466,7 +510,9 @@ local function redraw(s)
     margin(s, false)
     clear_pixels(s)
     if s.overlay and api.nvim_win_is_valid(s.overlay) then api.nvim_win_close(s.overlay, true) end
-    return paint(s, {}, cells, height)
+    paint(s, {}, cells, height)
+    if s.actions then paint_buttons(s, {}) end
+    return
   end
   local a, b = api.nvim_win_get_buf(s.before), api.nvim_win_get_buf(s.after)
   local key = { a, api.nvim_buf_get_changedtick(a), b, api.nvim_buf_get_changedtick(b) }
@@ -501,12 +547,108 @@ local function redraw(s)
   cells, origin = surface(s, cells, height)
   local left, right = viewport(s.left, origin), viewport(s.right, origin)
   local changes = bands(s.hunks, left, right)
+  s.origin = origin
+  if s.actions then s.next_buttons = buttons(changes, cells, height, s.actions) end
   vim.list_extend(changes, bands(s.moves, left, right))
   if not paint_pixels(s, changes, cells, origin, height) then
     clear_pixels(s)
     paint(s, raster(changes, cells, height, s.compact), cells, height)
   end
+  if s.actions then paint_buttons(s, s.next_buttons); s.next_buttons = nil end
 end
+
+local function range(buf, first, count)
+  return { buf = buf, start = count == 0 and first or first - 1, count = count }
+end
+
+local function invoke(s, direction, h)
+  if s.closed or not h or not s.actions or not s.actions[direction] or vim.o.diffexpr ~= ""
+    or not api.nvim_win_is_valid(s.before) or not api.nvim_win_is_valid(s.after)
+    or not vim.wo[s.before].diff or not vim.wo[s.after].diff then return end
+  local a, b = api.nvim_win_get_buf(s.before), api.nvim_win_get_buf(s.after)
+  if not vim.deep_equal(s.buffers, { a, api.nvim_buf_get_changedtick(a), b, api.nvim_buf_get_changedtick(b) })
+    or s.diffopt ~= vim.o.diffopt then return end
+  local i, j = s.reversed and 3 or 1, s.reversed and 1 or 3
+  s.actions[direction]({ before = range(a, h[i], h[i + 1]), after = range(b, h[j], h[j + 1]) })
+  return true
+end
+
+local function cursor_action(direction)
+  local win, line = api.nvim_get_current_win(), api.nvim_win_get_cursor(0)[1]
+  for _, s in pairs(active) do
+    if s.actions and (win == s.before or win == s.after) then
+      local i = win == s.left and 1 or 3
+      local anchor
+      for _, h in ipairs(s.hunks or {}) do
+        if h[i] <= line and line < h[i] + h[i + 1] then return invoke(s, direction, h) end
+        if h[i + 1] == 0 and math.max(h[i], 1) == line then anchor = h end
+      end
+      return invoke(s, direction, anchor)
+    end
+  end
+end
+
+local function mouse_action()
+  local pos = vim.fn.getmousepos()
+  for _, s in pairs(active) do
+    if s.tab == api.nvim_get_current_tabpage() and s.actions and s.buttons and s.origin
+      and (pos.winid == s.win or pos.winid == s.overlay or pos.winid == s.left or pos.winid == s.right)
+      and api.nvim_win_is_valid(s.win) and text_top(s.win) == s.origin then
+      local button = s.buttons[pos.screenrow - s.origin - 1]
+      if button then
+        local overlay = s.overlay and api.nvim_win_is_valid(s.overlay)
+        local gutter_col = api.nvim_win_get_position(s.win)[2] - (overlay and 1 or 0)
+        local col = pos.screencol - 1 - gutter_col - button.col
+        local char = button.label:sub(col + 1, col + 1)
+        local direction = char == "<" and "revert" or char == ">" and "apply"
+        if col >= 0 and direction then
+          vim.schedule(function() invoke(s, direction, button.hunk) end)
+          return ""
+        end
+      end
+    end
+  end
+  return "<LeftMouse>"
+end
+
+local action_keys, owns_mouse
+local click_mapping = "<Plug>(DiffRibbonsClick)"
+
+local function mouse_mapping()
+  for _, mapping in ipairs(api.nvim_get_keymap("n")) do
+    if mapping.lhs == "<LeftMouse>" then return mapping end
+  end
+end
+
+local function setup_actions()
+  if not action_keys then
+    action_keys = true
+    for _, direction in ipairs({ "apply", "revert" }) do
+      api.nvim_create_user_command("DiffRibbons" .. (direction:gsub("^%l", string.upper)), function()
+        if not cursor_action(direction) then vim.notify("No ribbon action at the cursor", vim.log.levels.WARN) end
+      end, { desc = direction .. " the ribbon hunk at the cursor" })
+    end
+    vim.keymap.set("n", click_mapping, mouse_action, { expr = true })
+  end
+  if not mouse_mapping() then
+    vim.keymap.set("n", "<LeftMouse>", click_mapping, { desc = "Click a diff ribbon button" })
+    owns_mouse = true
+  end
+end
+
+local function release_mouse()
+  if not owns_mouse then return end
+  for _, s in pairs(active) do
+    if s.actions then return end
+  end
+  local mapping = mouse_mapping()
+  if mapping and mapping.rhs == click_mapping and mapping.desc == "Click a diff ribbon button" then
+    vim.keymap.del("n", "<LeftMouse>")
+  end
+  owns_mouse = false
+end
+
+M.copy_hunk = require("diff_ribbons.hunk").copy
 
 local function color_pane(win, additions)
   local map = { DiffAdd = additions, DiffChange = "DiffRibbonsChange" }
@@ -537,6 +679,7 @@ local function detach(s)
   if s.closed then return end
   s.closed = true
   active[s.before] = nil
+  if s.actions then release_mouse() end
   api.nvim_del_augroup_by_id(s.group)
   clear_pixels(s)
   restore_alignment(s)
@@ -549,7 +692,7 @@ end
 
 --- Add a ribbon gutter between two existing native diff windows.
 --- Returns a detach function, or nil if no gutter was opened.
-function M.attach(before, after)
+function M.attach(before, after, opts)
   if before == after or not api.nvim_win_is_valid(before) or not api.nvim_win_is_valid(after) then return end
   local tab = api.nvim_get_current_tabpage()
   if api.nvim_win_get_tabpage(before) ~= tab or api.nvim_win_get_tabpage(after) ~= tab then return end
@@ -571,6 +714,8 @@ function M.attach(before, after)
     tab = tab, win = win, buf = buf, group = api.nvim_create_augroup("DiffRibbons" .. win, { clear = true }) }
   active[before] = s
   s.close = function() detach(s) end
+  s.actions = opts and opts.actions
+  if s.actions then setup_actions() end
 
   local wo = vim.wo[win]
   wo.diff, wo.scrollbind, wo.cursorbind, wo.winfixwidth = false, false, false, true

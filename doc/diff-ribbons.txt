@@ -47,6 +47,21 @@ Both windows must already be in native diff mode in the current tab. The
 return value is a function that closes the gutter, or nil when it cannot
 open a gutter. Closing either diff pane also closes the gutter.
 
+                                               *diff-ribbons-actions*
+Pass { actions = { apply = callback, revert = callback } } as the
+third argument to attach() to show hunk controls. Click > to apply
+or < to revert. With the cursor on a changed line, use:
+
+  :DiffRibbonsApply                                    *:DiffRibbonsApply*
+  :DiffRibbonsRevert                                   *:DiffRibbonsRevert*
+
+The integration decides what the action does. Each callback receives
+{ before = { buf, start, count }, after = { buf, start, count } }, where
+buf, start, and count are named fields. start is zero-based; count 0
+denotes an insertion point. copy_hunk(hunk, target_buf, reverse) makes an
+undoable buffer edit or returns nil and a reason if the target overlaps
+the hunk.
+
                                              *diff-ribbons-highlights*
 The block and ribbon highlights link to the current colorscheme by default:
 
@@ -55,6 +70,7 @@ The block and ribbon highlights link to the current colorscheme by default:
   DiffRibbonsDelete         DiffDelete
   DiffRibbonsMoved          DiffText
   DiffRibbonsGutter         Normal
+  DiffRibbonsAction         PmenuSel
 
 Set the background of any of these groups in your colorscheme, or set it
 after loading the colorscheme (for example, with |nvim_set_hl()|).

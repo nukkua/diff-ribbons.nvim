@@ -35,13 +35,13 @@ AAB3 AAB7 AAB8 AABE AABF AAC1 FE20 FE21 FE22 FE23 FE24 FE25 FE26 10A0F 10A38 1D1
 ]]
 local row_marks
 
-function M.placeholder(row, cols)
+function M.placeholder(row, cols, first_col)
   if not row_marks then
     row_marks = {}
     for code in row_codes:gmatch("%x+") do row_marks[#row_marks + 1] = vim.fn.nr2char(tonumber(code, 16)) end
   end
   local mark = row_marks[row]
-  return mark and marker .. mark .. marker:rep(cols - 1) or nil
+  return mark and marker .. mark .. (first_col and row_marks[first_col] or "") .. marker:rep(cols - 1) or nil
 end
 
 function M.supports_terminal(env)
