@@ -7,9 +7,9 @@ panes still use native diff highlighting, navigation, and editing.
 
 Inspired by [Zonvie's diff ribbons](https://github.com/akiyosi/zonvie/tree/main/contrib/shaders#diff_ribbonsglsl).
 In Kitty or WezTerm on Linux, ribbons are drawn at pixel resolution with smooth
-edges and hairline outlines that continue over the highlighted code. Other
-terminals and GUIs use the original character ribbons with native diff
-alignment and filler. No Zonvie required.
+edges and hairline outlines. The gutter follows your colorscheme, including
+transparent backgrounds. Other terminals and GUIs use character ribbons
+with native diff alignment and filler. No Zonvie required.
 
 ## Install and configure
 
@@ -37,11 +37,21 @@ plugin restores `diffopt` when you leave the tab and the columns when the gutter
 closes. Set `compact = false` to use aligned character ribbons even in Kitty
 or WezTerm.
 
-The pixel renderer activates automatically for compact diffs in direct Kitty
-and WezTerm sessions on Linux (x86-64 or arm64) with `termguicolors`. Under
-tmux or screen, over SSH, or when terminal cell pixel dimensions are
-unavailable, it uses aligned character ribbons. Set `kitty = false` to
-force character ribbons while retaining your chosen `compact` setting.
+The pixel renderer activates for compact diffs in Kitty and WezTerm on Linux
+(x86-64 or arm64) with `termguicolors`. Direct sessions can continue the
+outlines over the changed code. In Kitty 0.28+ under tmux, pixel ribbons are
+drawn in the gutter when a single Kitty client is attached and reports cell
+pixel dimensions. For tmux 3.3 and newer, add to your tmux config:
+
+```tmux
+set -g allow-passthrough on
+set -g focus-events on
+```
+
+Passthrough allows the image upload; focus events refresh it when you return
+to the pane. With no graphics, under screen, or over SSH, the renderer uses
+aligned character ribbons. Set `kitty = false` to force character ribbons
+while retaining your chosen `compact` setting.
 
 The code blocks and their ribbons share backgrounds from your colorscheme:
 

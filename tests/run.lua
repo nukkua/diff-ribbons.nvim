@@ -59,6 +59,20 @@ do
   eq(support({ TERM = "xterm-256color", TERM_PROGRAM = "Konsole" }), false)
   eq(support({ TERM = "xterm-kitty" }), false)
   eq(kitty.cell_size(), nil)
+  eq(kitty.target(), nil)
+  eq({ kitty.tmux_size("xterm-kitty|1|10|21|on|3.5a\n") }, { 10, 21 })
+  eq({ kitty.tmux_size("xterm-kitty|1|10|21||3.2a") }, { 10, 21 })
+  for _, info in ipairs({ "xterm-kitty|1|10|21|off|3.5a", "xterm-kitty|1|10|21||3.5a",
+    "xterm-kitty|2|10|21|on|3.5a", "xterm-256color|1|10|21|on|3.5a", "xterm-kitty|1|0|21|on|3.5a" }) do
+    eq(kitty.tmux_size(info), nil)
+  end
+  eq(kitty.tmux_wrap("\27_Gtest;\27\\"), "\27Ptmux;\27\27_Gtest;\27\27\\\27\\")
+  local marker = vim.fn.nr2char(0x10eeee)
+  eq(kitty.placeholder(2, 3), marker .. vim.fn.nr2char(0x30d) .. marker:rep(2))
+  eq(kitty.placeholder(999, 3), nil)
+  eq(vim.fn.strdisplaywidth(kitty.placeholder(2, 3)), 3)
+  eq(kitty.colors(0, nil), { 0, 0, 0, 102, 102, 102 })
+  eq(kitty.colors(0xffffff, nil), { 255, 255, 255, 153, 153, 153 })
   local color = kitty.colors(0xa0c0f0, 0xffffff)
   local border = string.char(color[4], color[5], color[6], 255)
   local fill = string.char(color[1], color[2], color[3], 255)
@@ -101,11 +115,16 @@ end
 do
   local before, after = pair({ "same", "one", "two", "three", "end" }, { "same", "end" })
   vim.wo[after].number = true
+  vim.wo[before].winbar, vim.wo[after].winbar = "HEAD", "local"
   local diffopt = vim.o.diffopt
   local close = assert(ribbons.attach(before, after))
   local gap, buf = gutter()
   wait_for(function() return #marks(buf, "Delete") > 0 end)
-  eq(api.nvim_tabpage_list_wins(0), { before, gap, after })
+  local overlay = api.nvim_tabpage_list_wins(0)[4]
+  local config = api.nvim_win_get_config(overlay)
+  eq({ config.relative, config.row, config.width, config.height },
+    { "editor", api.nvim_win_get_position(gap)[1], api.nvim_win_get_width(gap) + 2, api.nvim_win_get_height(gap) + 1 })
+  eq(api.nvim_buf_get_extmarks(buf, ns, { 0, 0 }, { 0, -1 }, {}), {})
   eq({ vim.o.diffopt, vim.wo[after].number }, { diffopt, true })
   assert(api.nvim_win_text_height(after, { start_row = 1, end_row = 1, end_vcol = 0 }).fill > 0)
   for _, mark in ipairs(marks(buf, "Delete")) do
@@ -114,6 +133,64 @@ do
   end
   close()
   vim.cmd("tabclose!")
+end
+
+do
+  local saved = api.nvim_get_hl(0, { name = "Normal" })
+  api.nvim_set_hl(0, "Normal", { fg = 0xffffff })
+  api.nvim_set_hl(0, "DiffRibbonsAdd", { bg = 0x146640 })
+  local before, after = pair({ "same", "end" }, { "same", "", "end" })
+  local close = assert(ribbons.attach(before, after))
+  local _, buf = gutter()
+  wait_for(function() return #marks(buf, "Add") > 0 end)
+  local partial = false
+  for _, mark in ipairs(marks(buf, "Add")) do
+    local text = mark[4].virt_text
+    if text then
+      local char = text[1][1]
+      local cp = vim.fn.char2nr(char)
+      assert((cp >= 0x2500 and cp <= 0x259f), "taper requires a nonstandard terminal glyph: " .. char)
+      if char == "▄" then partial = true end
+    end
+  end
+  assert(partial, "single-line taper jumped from a hairline to a full cell")
+  eq(api.nvim_get_hl(0, { name = "DiffRibbonsGutter", link = false }).bg, nil)
+  close()
+  api.nvim_set_hl(0, "DiffRibbonsAdd", { link = "DiffAdd" })
+  api.nvim_set_hl(0, "Normal", saved)
+  vim.cmd("tabclose!")
+end
+
+do
+  local kitty = require("diff_ribbons.kitty")
+  local target, send = kitty.target, kitty.send
+  local image_ns = api.nvim_get_namespaces().diff_ribbons_images
+  local uploaded
+  kitty.target = function() return { tmux = true, cw = 10, ch = 20 } end
+  kitty.send = function(s, raw, row, col, width, height, output)
+    eq(output.tmux, true)
+    eq(#raw, width * height * 4)
+    uploaded = { row, col, width, height }
+    s.virtual_id = 42
+    return true
+  end
+  local before, after, _, after_buf = pair({ "same", "end" }, { "same", "", "end" })
+  vim.wo[before].winbar, vim.wo[after].winbar = "HEAD", "local"
+  local close = assert(ribbons.attach(before, after))
+  local gap, buf = gutter()
+  wait_for(function() return uploaded ~= nil end)
+  local placement = api.nvim_buf_get_extmarks(buf, image_ns, 0, -1, { details = true })
+  local cells = api.nvim_win_get_width(gap) + 2
+  eq({ uploaded[2], uploaded[3], uploaded[4] }, { api.nvim_win_get_position(gap)[2] - 1, cells * 10, #placement * 20 })
+  eq(placement[1][2], uploaded[1] - api.nvim_win_get_position(gap)[1])
+  eq(placement[1][4].virt_text[1][1], kitty.placeholder(1, cells))
+  api.nvim_buf_set_lines(after_buf, 0, -1, false, { "same", "end" })
+  api.nvim_exec_autocmds("TextChanged", { buffer = after_buf })
+  wait_for(function() return #api.nvim_buf_get_extmarks(buf, image_ns, 0, -1, {}) == 0 end)
+  close()
+  kitty.target, kitty.send = target, send
+  vim.cmd("tabclose!")
+  wait_for(filler)
 end
 
 ribbons.setup({ kitty = false })
