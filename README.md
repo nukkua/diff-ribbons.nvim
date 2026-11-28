@@ -37,6 +37,8 @@ the ribbon's hunk. With the cursor on a changed line, use `:DiffRibbonsApply`
 or `:DiffRibbonsRevert` without the mouse. The integration decides where the
 change goes; the renderer itself does not write or stage anything. A move
 connector is visual only: its source and destination remain separate hunks.
+If you already map `<LeftMouse>`, keep your mapping and use the keyboard
+commands, or map your click to `<Plug>(DiffRibbonsClick)` explicitly.
 
 ```lua
 require("diff_ribbons").attach(before_win, after_win, {

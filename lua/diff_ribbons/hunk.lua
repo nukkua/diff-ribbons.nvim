@@ -23,16 +23,22 @@ local function offset(source, target, start, count)
 end
 
 function M.copy(hunk, target, reverse)
+  if not api.nvim_buf_is_loaded(target) then return nil, "Target buffer is not loaded" end
   if not vim.bo[target].modifiable or vim.bo[target].readonly then return nil, "Target is read-only" end
   local from = reverse and hunk.after or hunk.before
   local to = reverse and hunk.before or hunk.after
   local start = from.start
+  local target_lines = lines(target)
   if target ~= from.buf then
-    start = offset(lines(from.buf), lines(target), start, from.count)
+    if #target_lines == 0 and api.nvim_buf_call(target, function() return vim.fn.wordcount().bytes end) > 0 then
+      target_lines = { "" }
+    end
+    start = offset(lines(from.buf), target_lines, start, from.count)
     if not start then return nil, "Hunk overlaps local edits or is already applied" end
   end
   local replacement = api.nvim_buf_get_lines(to.buf, to.start, to.start + to.count, true)
-  api.nvim_buf_set_lines(target, start, start + from.count, true, replacement)
+  local stop = #target_lines == 0 and start == 0 and from.count == 0 and 1 or start + from.count
+  api.nvim_buf_set_lines(target, start, stop, true, replacement)
   return true
 end
 

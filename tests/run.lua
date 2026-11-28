@@ -282,6 +282,29 @@ do
   end
 end
 
+do
+  local before = api.nvim_create_buf(false, true)
+  local after = api.nvim_create_buf(false, true)
+  local target = api.nvim_create_buf(false, true)
+  api.nvim_buf_set_lines(after, 0, -1, true, { "first" })
+  local hunk = {
+    before = { buf = before, start = 0, count = 0 },
+    after = { buf = after, start = 0, count = 1 },
+  }
+  assert(ribbons.copy_hunk(hunk, target))
+  eq(api.nvim_buf_get_lines(target, 0, -1, true), { "first" })
+  assert(ribbons.copy_hunk(hunk, target, true))
+  eq(api.nvim_buf_get_lines(target, 0, -1, true), { "" })
+  local path = vim.fn.tempname()
+  vim.fn.writefile({ "already on disk" }, path)
+  local unloaded = vim.fn.bufadd(path)
+  eq(api.nvim_buf_is_loaded(unloaded), false)
+  eq({ ribbons.copy_hunk(hunk, unloaded) }, { nil, "Target buffer is not loaded" })
+  eq(api.nvim_buf_is_loaded(unloaded), false)
+  vim.fn.delete(path)
+  for _, buf in ipairs({ before, after, target, unloaded }) do api.nvim_buf_delete(buf, { force = true }) end
+end
+
 ribbons.setup({ kitty = false })
 
 do
