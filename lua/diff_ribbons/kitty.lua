@@ -73,11 +73,16 @@ end
 function M.tmux_size(info)
   local term, attached, cw, ch, passthrough, version = vim.trim(info):match(
     "^([^|]*)|([^|]*)|(%d+)|(%d+)|([^|]*)|([^|]*)$")
-  if term ~= "xterm-kitty" or attached ~= "1" then return end
+  if not term then return nil, nil, "tmux did not report its client and cell size" end
+  if attached ~= "1" then return nil, nil, "tmux needs exactly one attached client" end
+  if term ~= "xterm-kitty" then return nil, nil, "tmux client TERM is not xterm-kitty" end
   if passthrough ~= "on" and passthrough ~= "all"
-    and not (passthrough == "" and version:match("^3%.2[a-z]*$")) then return end
+    and not (passthrough == "" and version:match("^3%.2[a-z]*$")) then
+    return nil, nil, "tmux allow-passthrough is not on"
+  end
   cw, ch = tonumber(cw), tonumber(ch)
   if cw > 0 and ch > 0 then return cw, ch end
+  return nil, nil, "tmux did not report a positive cell size"
 end
 
 function M.target()
@@ -85,17 +90,25 @@ function M.target()
   if not env.TMUX then
     local cw, ch = M.cell_size()
     if cw then return { cw = cw, ch = ch } end
-    return
   end
-  if not tui() or env.STY or env.SSH_CONNECTION or not (env.TMUX_PANE or ""):match("^%%%d+$") then return end
+  if not vim.o.termguicolors then return nil, "termguicolors is off" end
+  if not tui() then return nil, "a single supported Linux terminal UI is required" end
+  if not env.TMUX then
+    if not M.supports_terminal(env) then return nil, "terminal is not recognized as local Kitty or WezTerm" end
+    return nil, "terminal pixel dimensions do not match Neovim's grid"
+  end
+  if env.STY or env.SSH_CONNECTION or not (env.TMUX_PANE or ""):match("^%%%d+$") then
+    return nil, "not a supported local tmux pane"
+  end
   local ok, result = pcall(function()
     return vim.system({ "tmux", "display-message", "-p", "-t", env.TMUX_PANE,
       "#{client_termname}|#{session_attached}|#{client_cell_width}|#{client_cell_height}|#{allow-passthrough}|#{version}",
     }, { text = true }):wait(120)
   end)
-  if not ok or result.code ~= 0 then return end
-  local cw, ch = M.tmux_size(result.stdout)
+  if not ok or result.code ~= 0 then return nil, "could not query tmux client" end
+  local cw, ch, reason = M.tmux_size(result.stdout)
   if cw then return { tmux = true, cw = cw, ch = ch } end
+  return nil, reason
 end
 
 local function rgb(value)

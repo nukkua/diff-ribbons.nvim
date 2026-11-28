@@ -461,15 +461,40 @@ local function place_pixels(s, first, rows, cells)
   s.placeholders = true
 end
 
+local function border_size(border, first, second)
+  local function visible(index)
+    local cell = border[index]
+    return cell ~= nil and cell ~= "" and (type(cell) == "string" or cell[1] ~= "")
+  end
+  return (visible(first) and 1 or 0) + (visible(second) and 1 or 0)
+end
+
+local function overlaps_float(s, row, rows, left, right)
+  for _, win in ipairs(api.nvim_tabpage_list_wins(s.tab)) do
+    if win ~= s.overlay then
+      local config = api.nvim_win_get_config(win)
+      if config.relative ~= "" and not config.hide then
+        local top, col = unpack(api.nvim_win_get_position(win))
+        local h = config.height + (vim.wo[win].winbar ~= "" and 1 or 0)
+        local w = config.width
+        if config.border then
+          h = h + border_size(config.border, 2, 6)
+          w = w + border_size(config.border, 4, 8)
+        end
+        if top < row + rows and top + h > row and col < right and col + w > left then return true end
+      end
+    end
+  end
+end
+
 local function paint_pixels(s, changes, cells, origin, height)
   local target = s.target
-  if not target or not s.overlay or not api.nvim_win_is_valid(s.overlay) or vim.fn.pumvisible() == 1 then return end
-  for _, win in ipairs(api.nvim_tabpage_list_wins(s.tab)) do
-    if win ~= s.overlay and api.nvim_win_get_config(win).relative ~= "" then return end
-  end
+  if not target then return nil, s.target_reason end
+  if not s.overlay or not api.nvim_win_is_valid(s.overlay) then return nil, "gutter is not visible" end
+  if vim.fn.pumvisible() == 1 then return nil, "completion menu is visible" end
   local cw, ch = target.cw, target.ch
   if not target.tmux then cw, ch = kitty.cell_size() end
-  if not cw then return end
+  if not cw then return nil, "terminal pixel dimensions do not match Neovim's grid" end
   local row, rows = kitty.bounds(changes, height)
   if rows <= 0 then
     paint(s, {}, cells, height)
@@ -480,25 +505,29 @@ local function paint_pixels(s, changes, cells, origin, height)
   local left, right = gap, gap + cells
   if target.tmux then
     local sample = kitty.placeholder(rows, cells)
-    if not sample or vim.fn.strdisplaywidth(sample) ~= cells then return end
+    if not sample or vim.fn.strdisplaywidth(sample) ~= cells then return nil, "Kitty placeholders do not fit" end
   else
     left = api.nvim_win_get_position(s.left)[2] + vim.fn.getwininfo(s.left)[1].textoff
     right = api.nvim_win_get_position(s.right)[2] + api.nvim_win_get_width(s.right)
   end
   local width_px, height_px = (right - left) * cw, rows * ch
-  if left > gap or gap + cells > right or width_px * height_px > 8 * 1024 * 1024 then return end
+  if left > gap or gap + cells > right or width_px * height_px > 8 * 1024 * 1024 then
+    return nil, "image does not fit the terminal grid or pixel budget"
+  end
+  if overlaps_float(s, origin + row, rows, left, right) then return nil, "floating window overlaps the image" end
   local key = { changes, cw, ch, left, right, gap, cells, origin, height, palette_version, target.tmux }
   if target.tmux then key[12] = s.next_buttons end
   if vim.deep_equal(s.image_key, key) then return true end
   local raw = kitty.bitmap(changes, cells * cw, height_px, (gap - left) * cw,
     (right - gap - cells) * cw, ch, pixel_palette, row)
-  if not raw then return end
+  if not raw then return nil, "a visible ribbon highlight lacks an RGB color" end
   paint(s, {}, cells, height)
   if kitty.send(s, raw, origin + row, left, width_px, height_px, target) then
     if target.tmux then place_pixels(s, row, rows, cells) end
     s.image_key = key
     return true
   end
+  return nil, "could not prepare the graphics upload"
 end
 
 local function redraw(s)
@@ -506,6 +535,7 @@ local function redraw(s)
   if not api.nvim_win_is_valid(s.before) or not api.nvim_win_is_valid(s.after) then return end
   local cells, height = api.nvim_win_get_width(s.win), api.nvim_win_get_height(s.win)
   if cells < 3 or not vim.wo[s.before].diff or not vim.wo[s.after].diff then
+    s.pixel_reason = "diff panes or gutter are not visible"
     restore_alignment(s)
     margin(s, false)
     clear_pixels(s)
@@ -550,12 +580,30 @@ local function redraw(s)
   s.origin = origin
   if s.actions then s.next_buttons = buttons(changes, cells, height, s.actions) end
   vim.list_extend(changes, bands(s.moves, left, right))
-  if not paint_pixels(s, changes, cells, origin, height) then
+  local pixels, reason = paint_pixels(s, changes, cells, origin, height)
+  s.pixel_reason = reason
+  if not pixels then
     clear_pixels(s)
     paint(s, raster(changes, cells, height, s.compact), cells, height)
   end
   if s.actions then paint_buttons(s, s.next_buttons); s.next_buttons = nil end
 end
+
+api.nvim_create_user_command("DiffRibbonsStatus", function()
+  local tab = api.nvim_get_current_tabpage()
+  for _, s in pairs(active) do
+    if s.tab == tab then
+      local reason = s.pixel_reason or s.target_reason
+      if reason then
+        print("Diff ribbons: characters (" .. reason .. ")")
+      else
+        print("Diff ribbons: pixels (" .. (s.target.tmux and "Kitty via tmux" or "direct terminal") .. ")")
+      end
+      return
+    end
+  end
+  print("Diff ribbons: no active diff in this tab")
+end, { desc = "Show the diff ribbon renderer and any fallback reason" })
 
 local function range(buf, first, count)
   return { buf = buf, start = count == 0 and first or first - 1, count = count }
@@ -703,14 +751,19 @@ function M.attach(before, after, opts)
   if p[2] > q[2] then left, right, p, q, reversed = after, before, q, p, true end
   local lw, rw = api.nvim_win_get_width(left), api.nvim_win_get_width(right)
   if p[1] ~= q[1] or p[2] + lw + 1 ~= q[2] or lw + rw < width + 49 then return end
-  local target = compact and use_kitty and kitty.target() or nil
+  local want_compact, want_pixels = compact, compact and use_kitty
+  local function probe()
+    if not want_pixels then return nil, "pixel ribbons are disabled in setup" end
+    return kitty.target()
+  end
+  local target, target_reason = probe()
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
   vim.bo[buf].undolevels = -1
   local ok, win = pcall(api.nvim_open_win, buf, false, { split = "right", win = left, width = width, noautocmd = true })
   if not ok then api.nvim_buf_delete(buf, { force = true }); return end
   local s = { before = before, after = after, left = left, right = right, reversed = reversed,
-    compact = compact and (target ~= nil or not use_kitty), target = target,
+    compact = want_compact and (target ~= nil or not want_pixels), target = target, target_reason = target_reason,
     tab = tab, win = win, buf = buf, group = api.nvim_create_augroup("DiffRibbons" .. win, { clear = true }) }
   active[before] = s
   s.close = function() detach(s) end
@@ -753,18 +806,22 @@ function M.attach(before, after, opts)
   api.nvim_create_autocmd({ "VimSuspend", "VimLeavePre", "CmdlineEnter" }, {
     group = s.group, callback = function() clear_pixels(s) end,
   })
-  if vim.env.TMUX and compact and use_kitty then
+  if want_pixels then
+    local function retarget()
+      clear_pixels(s)
+      s.target, s.target_reason = probe()
+      s.compact = s.target ~= nil
+      refresh()
+    end
     api.nvim_create_autocmd({ "FocusGained", "VimResized", "VimResume" }, {
-      group = s.group, callback = function()
-        clear_pixels(s)
-        s.target = kitty.target()
-        s.compact = s.target ~= nil
-        refresh()
-      end,
+      group = s.group, callback = retarget,
+    })
+    api.nvim_create_autocmd("OptionSet", {
+      group = s.group, pattern = "termguicolors", callback = retarget,
     })
   end
   api.nvim_create_autocmd("OptionSet", {
-    group = s.group, pattern = { "diff", "diffopt", "diffexpr", "termguicolors" }, callback = refresh,
+    group = s.group, pattern = { "diff", "diffopt", "diffexpr" }, callback = refresh,
   })
   api.nvim_create_autocmd({ "TextChanged", "TextChangedI", "TextChangedP" }, {
     group = s.group, callback = function(ev)
