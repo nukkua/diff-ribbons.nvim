@@ -2,6 +2,8 @@ local M = {}
 local api = vim.api
 local active = {}
 local width = 9
+local compact = true
+local compact_owner
 local ns = api.nvim_create_namespace("diff_ribbons")
 local groups = {
   DiffRibbonsAdd = "DiffAdd",
@@ -50,10 +52,15 @@ api.nvim_create_autocmd("ColorScheme", {
 })
 
 function M.setup(opts)
-  local n = (opts or {}).width
+  opts = opts or {}
+  local n = opts.width
   if n ~= nil then
     assert(type(n) == "number" and n % 1 == 0 and n >= 3 and n <= 25, "width must be an integer from 3 to 25")
     width = n
+  end
+  if opts.compact ~= nil then
+    assert(type(opts.compact) == "boolean", "compact must be a boolean")
+    compact = opts.compact
   end
 end
 
@@ -87,6 +94,70 @@ local function contents(buf)
   local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
   if count == 1 and lines[1] == "" then return "" end
   return table.concat(lines, "\n") .. "\n"
+end
+
+local function alignment_key(flag)
+  return flag == "filler" and flag or flag:match("^(linematch):%d+$")
+end
+
+local function restore_alignment(s)
+  if compact_owner ~= s then return end
+  compact_owner = nil
+  local flags = vim.split(vim.o.diffopt, ",", { trimempty = true })
+  local present = {}
+  for _, flag in ipairs(flags) do
+    local key = alignment_key(flag)
+    if key then present[key] = true end
+  end
+  for _, entry in ipairs(s.alignment) do
+    if not present[alignment_key(entry.flag)] then
+      table.insert(flags, math.min(entry.index, #flags + 1), entry.flag)
+    end
+  end
+  local restored = table.concat(flags, ",")
+  if restored ~= vim.o.diffopt then vim.o.diffopt = restored end
+end
+
+local bare_margin = { number = false, relativenumber = false, signcolumn = "no", foldcolumn = "0", statuscolumn = "" }
+
+local function margin(s, bare)
+  if not api.nvim_win_is_valid(s.right) then return end
+  local wo = vim.wo[s.right]
+  if bare then
+    s.margin = s.margin or {}
+    for name, value in pairs(bare_margin) do
+      if wo[name] ~= value then
+        if s.margin[name] == nil then s.margin[name] = wo[name] end
+        wo[name] = value
+      end
+    end
+  elseif not bare and s.margin then
+    for name, value in pairs(s.margin) do
+      if wo[name] == bare_margin[name] then wo[name] = value end
+    end
+    s.margin = nil
+  end
+end
+
+local function compact_diff(s)
+  for _, w in ipairs(api.nvim_tabpage_list_wins(s.tab)) do
+    if w ~= s.before and w ~= s.after and vim.wo[w].diff then
+      restore_alignment(s)
+      return false
+    end
+  end
+  if compact_owner then return compact_owner == s end
+  local flags, removed = {}, {}
+  for i, flag in ipairs(vim.split(vim.o.diffopt, ",", { trimempty = true })) do
+    if alignment_key(flag) then removed[#removed + 1] = { index = i, flag = flag }
+    else flags[#flags + 1] = flag end
+  end
+  if #removed > 0 then
+    -- 'linematch' forces filler even without the explicit flag.
+    s.alignment, compact_owner = removed, s
+    vim.o.diffopt = table.concat(flags, ",")
+  end
+  return true
 end
 
 local function text_top(win)
@@ -153,6 +224,25 @@ local function span(v, first, count)
   return (first < v.first and v.top or row_at(v, first)), (last > v.last and limit or end_at(v, last)), 0
 end
 
+local quadrants = { "▘", "▝", "▀", "▖", "▌", "▞", "▛", "▗", "▚", "▐", "▜", "▄", "▙", "▟", "█" }
+
+local function ribbon_at(a, b, c, d, x)
+  local t = x * x * (3 - 2 * x)
+  local top, bottom = a + (c - a) * t, b + (d - b) * t
+  if bottom - top < 0.25 then
+    local center = (top + bottom) / 2
+    return center - 0.125, center + 0.125
+  end
+  return top, bottom
+end
+
+local function half(top, bottom, edge, bit)
+  local function covers(y)
+    return math.min(bottom, y + 0.5) - math.max(top, y) >= 0.125
+  end
+  return (covers(edge) and bit or 0) + (covers(edge + 0.5) and bit * 4 or 0)
+end
+
 local function raster(changes, left, right, cells, height)
   local grid = {}
   for _, h in ipairs(changes) do
@@ -162,21 +252,23 @@ local function raster(changes, left, right, cells, height)
       local group = h.kind or (h[2] == 0 and "DiffRibbonsAdd"
         or h[4] == 0 and "DiffRibbonsDelete" or "DiffRibbonsChange")
       for x = 1, cells do
-        local t = (x - 1) / (cells - 1)
-        t = t * t * (3 - 2 * t)
-        local top = a + (c - a) * t
-        local bottom = b + (d - b) * t
-        if bottom - top < 0.25 then
-          local center = (top + bottom) / 2
-          top, bottom = center - 0.125, center + 0.125
-        end
-        for y = math.max(1, math.floor(top) + 1), math.min(height, math.ceil(bottom)) do
+        local pos = (x - 1) / (cells - 1)
+        local top, bottom = ribbon_at(a, b, c, d, pos)
+        local delta = 0.25 / (cells - 1)
+        local lt, lb = ribbon_at(a, b, c, d, math.max(0, pos - delta))
+        local rt, rb = ribbon_at(a, b, c, d, math.min(1, pos + delta))
+        local angled = x > 1 and x < cells and math.max(math.abs(lt - rt), math.abs(lb - rb)) >= 0.25
+        local first = angled and math.min(lt, rt) or top
+        local last = angled and math.max(lb, rb) or bottom
+        for y = math.max(1, math.floor(first) + 1), math.min(height, math.ceil(last)) do
           local start = math.max(0, math.floor((top - y + 1) * 8 + 0.5))
           local stop = math.min(8, math.floor((bottom - y + 1) * 8 + 0.5))
-          if start < stop then
+          local mask = angled and (half(lt, lb, y - 1, 1) + half(rt, rb, y - 1, 2)) or 0
+          local diagonal = mask ~= 0 and mask ~= 3 and mask ~= 12 and mask ~= 15 and mask or nil
+          if start < stop or diagonal then
             grid[y] = grid[y] or {}
             local cell = grid[y][x]
-            if not cell or stop - start > cell[3] - cell[2] then grid[y][x] = { group, start, stop } end
+            if not cell or stop - start > cell[3] - cell[2] then grid[y][x] = { group, start, stop, diagonal } end
           end
         end
       end
@@ -186,10 +278,11 @@ local function raster(changes, left, right, cells, height)
 end
 
 local lower = { "▁", "▂", "▃", "▄", "▅", "▆", "▇" }
-local function glyph(group, start, stop, unicode)
+local function glyph(group, start, stop, diagonal, unicode)
   local style = palette[group]
-  if start == 0 and stop == 8 and style.fill then return end
   local ink = group .. "Ink"
+  if diagonal and unicode then return quadrants[diagonal], ink end
+  if start >= stop or start == 0 and stop == 8 and style.fill then return end
   if not unicode then return style.fill and " " or "#", style.fill and group or ink end
   -- Interior strokes need a solid glyph to meet the next column without gaps.
   if start > 0 and stop < 8 then
@@ -204,7 +297,7 @@ local function glyph(group, start, stop, unicode)
 end
 
 local function paint(s, grid, cells, height)
-  local unicode = vim.fn.strdisplaywidth("▁") == 1 and vim.fn.strdisplaywidth("━") == 1
+  local unicode = vim.fn.strdisplaywidth("▁━▞") == 3
   if s.cells == cells and s.height == height and s.palette == palette_version and s.unicode == unicode
     and vim.deep_equal(s.grid, grid) then return end
   if s.cells ~= cells or s.height ~= height then
@@ -220,17 +313,41 @@ local function paint(s, grid, cells, height)
   api.nvim_buf_clear_namespace(s.buf, ns, 0, -1)
   for y, row in pairs(grid) do
     for x, cell in pairs(row) do
-      local group, start, stop = unpack(cell)
-      local char, hl = glyph(group, start, stop, unicode)
+      local group, start, stop, diagonal = unpack(cell)
+      local char, hl = glyph(group, start, stop, diagonal, unicode)
       if char then
         api.nvim_buf_set_extmark(s.buf, ns, y - 1, x - 1, {
           virt_text = { { char, hl } }, virt_text_pos = "overlay", hl_mode = "replace",
         })
-      else
+      elseif start < stop then
         api.nvim_buf_set_extmark(s.buf, ns, y - 1, x - 1, { end_col = x, hl_group = group })
       end
     end
   end
+end
+
+local gutter_hl = "Normal:DiffRibbonsGutter,NormalNC:DiffRibbonsGutter,EndOfBuffer:DiffRibbonsGutter"
+
+local function surface(s, cells, height)
+  local row, col = text_top(s.win), api.nvim_win_get_position(s.win)[2]
+  if col == 0 or col + cells >= vim.o.columns then
+    if s.overlay and api.nvim_win_is_valid(s.overlay) then api.nvim_win_close(s.overlay, true) end
+    return cells, row
+  end
+  local config = { relative = "editor", row = row, col = col - 1, width = cells + 2, height = height }
+  if s.overlay and api.nvim_win_is_valid(s.overlay) then
+    if not vim.deep_equal(s.overlay_config, config) then api.nvim_win_set_config(s.overlay, config) end
+  else
+    local opts = vim.tbl_extend("force", config, {
+      anchor = "NW", style = "minimal", focusable = false, mouse = false, zindex = 40, noautocmd = true,
+    })
+    s.overlay = api.nvim_open_win(s.buf, false, opts)
+    local wo = vim.wo[s.overlay]
+    wo.diff, wo.scrollbind, wo.cursorbind, wo.wrap, wo.foldenable = false, false, false, false, false
+    wo.winhighlight, wo.winblend = gutter_hl, 0
+  end
+  s.overlay_config = config
+  return cells + 2, row
 end
 
 local function redraw(s)
@@ -238,13 +355,26 @@ local function redraw(s)
   if not api.nvim_win_is_valid(s.before) or not api.nvim_win_is_valid(s.after) then return end
   local cells, height = api.nvim_win_get_width(s.win), api.nvim_win_get_height(s.win)
   if cells < 3 or not vim.wo[s.before].diff or not vim.wo[s.after].diff then
+    restore_alignment(s)
+    margin(s, false)
+    if s.overlay and api.nvim_win_is_valid(s.overlay) then api.nvim_win_close(s.overlay, true) end
     return paint(s, {}, cells, height)
   end
   local a, b = api.nvim_win_get_buf(s.before), api.nvim_win_get_buf(s.after)
-  local key = { a, api.nvim_buf_get_changedtick(a), b, api.nvim_buf_get_changedtick(b), vim.o.diffopt }
-  if not vim.deep_equal(key, s.key) then
-    local old, new = contents(a), contents(b)
-    s.key, s.hunks = key, old and new and hunks(old, new, vim.o.diffopt) or {}
+  local key = { a, api.nvim_buf_get_changedtick(a), b, api.nvim_buf_get_changedtick(b) }
+  local changed = not vim.deep_equal(s.buffers, key)
+  if changed then
+    s.buffers, s.old, s.new = key, contents(a), contents(b)
+  end
+  if s.compact and s.old and s.new and vim.o.diffexpr == "" then
+    margin(s, compact_diff(s))
+  else
+    restore_alignment(s)
+    margin(s, false)
+  end
+  local diffopt = vim.o.diffopt
+  if changed or s.diffopt ~= diffopt then
+    s.diffopt, s.hunks = diffopt, s.old and s.new and hunks(s.old, s.new, diffopt) or {}
     if s.reversed then
       for i, h in ipairs(s.hunks) do
         local kind = h[2] == 0 and "DiffRibbonsAdd" or h[4] == 0 and "DiffRibbonsDelete"
@@ -252,7 +382,8 @@ local function redraw(s)
       end
     end
   end
-  local origin = text_top(s.win)
+  local origin
+  cells, origin = surface(s, cells, height)
   local left, right = viewport(s.left, origin), viewport(s.right, origin)
   paint(s, raster(s.hunks, left, right, cells, height), cells, height)
 end
@@ -287,8 +418,11 @@ local function detach(s)
   s.closed = true
   active[s.before] = nil
   api.nvim_del_augroup_by_id(s.group)
+  restore_alignment(s)
+  margin(s, false)
   s.restore_before()
   s.restore_after()
+  if s.overlay and api.nvim_win_is_valid(s.overlay) then api.nvim_win_close(s.overlay, true) end
   if api.nvim_win_is_valid(s.win) then api.nvim_win_close(s.win, true) end
 end
 
@@ -310,7 +444,7 @@ function M.attach(before, after)
   vim.bo[buf].undolevels = -1
   local ok, win = pcall(api.nvim_open_win, buf, false, { split = "right", win = left, width = width, noautocmd = true })
   if not ok then api.nvim_buf_delete(buf, { force = true }); return end
-  local s = { before = before, after = after, left = left, right = right, reversed = reversed,
+  local s = { before = before, after = after, left = left, right = right, reversed = reversed, compact = compact,
     tab = tab, win = win, buf = buf, group = api.nvim_create_augroup("DiffRibbons" .. win, { clear = true }) }
   active[before] = s
   s.close = function() detach(s) end
@@ -322,7 +456,7 @@ function M.attach(before, after)
   wo.signcolumn, wo.foldcolumn, wo.statuscolumn, wo.colorcolumn = "no", "0", "", ""
   wo.winbar = vim.wo[left].winbar ~= "" and vim.wo[right].winbar ~= "" and " " or ""
   wo.statusline, wo.fillchars = " ", "eob: "
-  wo.winhighlight = "Normal:DiffRibbonsGutter,NormalNC:DiffRibbonsGutter,EndOfBuffer:DiffRibbonsGutter"
+  wo.winhighlight = gutter_hl
   local remaining = lw + rw - api.nvim_win_get_width(win) - 1
   pcall(api.nvim_win_set_width, left, math.floor(remaining * lw / (lw + rw) + 0.5))
   s.restore_before = color_pane(before, "DiffRibbonsDelete")
@@ -339,6 +473,12 @@ function M.attach(before, after)
   end
   api.nvim_create_autocmd({ "BufWinEnter", "ColorScheme", "DiffUpdated", "TabEnter", "WinScrolled", "WinResized" }, {
     group = s.group, callback = refresh,
+  })
+  api.nvim_create_autocmd("TabLeave", {
+    group = s.group, callback = function() restore_alignment(s) end,
+  })
+  api.nvim_create_autocmd("OptionSet", {
+    group = s.group, pattern = { "diff", "diffopt", "diffexpr" }, callback = refresh,
   })
   api.nvim_create_autocmd({ "TextChanged", "TextChangedI", "TextChangedP" }, {
     group = s.group, callback = function(ev)

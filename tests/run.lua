@@ -41,17 +41,46 @@ local function marks(buf, group)
     api.nvim_buf_get_extmarks(buf, ns, 0, -1, { details = true }))
 end
 
+local function filler()
+  return vim.tbl_contains(vim.split(vim.o.diffopt, ","), "filler")
+end
+
 do
   local before, after = pair({ "start", "one", "two", "three", "four", "five", "end" }, { "start", "end" })
-  assert(ribbons.attach(before, after))
+  vim.wo[before].number, vim.wo[after].number = true, true
+  vim.wo[after].signcolumn, vim.wo[after].foldcolumn, vim.wo[after].statuscolumn = "yes", "1", "%l"
+  assert(filler(), "test needs native filler enabled")
+  local close = assert(ribbons.attach(before, after))
   local gap, buf = gutter()
-  local tip
+  local tips
   wait_for(function()
-    tip = vim.iter(marks(buf, "Delete")):find(function(m) return m[3] == api.nvim_win_get_width(gap) - 1 end)
-    return tip ~= nil
+    tips = vim.tbl_filter(function(m) return m[3] == api.nvim_win_get_width(gap) + 1 end, marks(buf, "Delete"))
+    return #tips > 0
   end)
-  eq(tip[4].virt_text[1][1], "━")
+  eq(#tips, 2)
+  eq({ tips[1][2], tips[2][2] }, { 0, 1 })
+  assert(tips[1][4].virt_text and tips[2][4].virt_text, "tip is not fractional at the line boundary")
+  eq(api.nvim_win_text_height(after, { start_row = 1, end_row = 1, end_vcol = 0 }).fill, 0)
+  local overlays = vim.tbl_filter(function(w) return api.nvim_win_get_config(w).relative ~= "" end,
+    api.nvim_tabpage_list_wins(0))
+  eq(#overlays, 1)
+  local overlay = api.nvim_win_get_config(overlays[1])
+  eq(overlay.col, api.nvim_win_get_position(gap)[2] - 1)
+  eq(overlay.width, api.nvim_win_get_width(gap) + 2)
+  eq(overlay.focusable, false)
+  eq(overlay.mouse, false)
+  eq(vim.wo[before].number, true)
+  eq({ vim.wo[after].number, vim.wo[after].signcolumn, vim.wo[after].foldcolumn, vim.wo[after].statuscolumn },
+    { false, "no", "0", "" })
+  assert(vim.iter(marks(buf, "Delete")):any(function(m)
+    return m[4].virt_text and vim.fn.stridx("▘▝▖▌▞▛▗▚▐▜▙▟", m[4].virt_text[1][1]) >= 0
+  end), "steep edge lacked quadrant glyphs")
+  close()
+  eq({ vim.wo[after].number, vim.wo[after].signcolumn, vim.wo[after].foldcolumn, vim.wo[after].statuscolumn },
+    { true, "yes", "1", "%l" })
+  eq(api.nvim_win_is_valid(overlays[1]), false)
   vim.cmd("tabclose!")
+  wait_for(filler)
 end
 
 do
@@ -73,7 +102,7 @@ do
   assert(#marks(buf, "Delete") > 0, "deleted lines had no ribbon")
   assert(#marks(buf, "Change") > 0, "replaced line had no ribbon")
   assert(vim.iter(marks(buf, "Add")):any(function(m) return m[4].virt_text ~= nil end), "taper lacked sub-cell edges")
-  eq(vim.o.diffopt, diffopt)
+  eq(filler(), false)
   eq(api.nvim_buf_get_lines(before_buf, 0, -1, false), old)
   eq(api.nvim_buf_get_lines(after_buf, 0, -1, false), new)
 
@@ -82,12 +111,23 @@ do
   vim.cmd.wincmd("l")
   eq(api.nvim_get_current_win(), after)
 
+  local tab = api.nvim_get_current_tabpage()
+  vim.cmd.tabnew()
+  eq(vim.o.diffopt, diffopt)
+  api.nvim_set_current_tabpage(tab)
+  wait_for(function() return not filler() end)
+  local spare = api.nvim_list_tabpages()[#api.nvim_list_tabpages()]
+  if spare ~= tab then vim.cmd.tabclose(vim.api.nvim_tabpage_get_number(spare)) end
+  vim.opt.diffopt:append("iwhite")
+
   api.nvim_buf_set_lines(after_buf, 0, -1, false, old)
   api.nvim_exec_autocmds("TextChanged", { buffer = after_buf })
   wait_for(function() return #api.nvim_buf_get_extmarks(buf, ns, 0, -1, {}) == 0 end)
   close()
   close()
   eq(api.nvim_win_is_valid(gap), false)
+  eq(vim.o.diffopt, diffopt .. ",iwhite")
+  vim.o.diffopt = diffopt
   eq(vim.wo[before].winhighlight, "Normal:Comment,DiffAdd:Error")
   eq(vim.wo[after].winhighlight, "")
   eq(vim.wo[before].diff and vim.wo[after].diff, true)
@@ -104,6 +144,20 @@ do
   eq(#marks(buf, "Add"), 0)
   api.nvim_win_close(before, true)
   wait_for(function() return not api.nvim_win_is_valid(gap) end)
+  vim.cmd("tabclose!")
+end
+
+do
+  local before, after = pair({ "same" }, { "same", "added" })
+  vim.wo[after].number = true
+  ribbons.setup({ compact = false })
+  local close = assert(ribbons.attach(before, after))
+  local _, buf = gutter()
+  wait_for(function() return #marks(buf, "Add") > 0 end)
+  eq(filler(), true)
+  eq(vim.wo[after].number, true)
+  close()
+  ribbons.setup({ compact = true })
   vim.cmd("tabclose!")
 end
 

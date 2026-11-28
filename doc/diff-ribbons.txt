@@ -2,15 +2,23 @@
 
                                                         *diff-ribbons*
 Requires Neovim 0.12+. Petal and Sepal can use the plugin when it is on the
-|runtimepath|. Ribbons draw with terminal cells and partial block glyphs;
-they do not change native diff alignment, navigation, or editing.
+|runtimepath|. Each pane shows its own lines without filler by default.
+Ribbons use partial block glyphs, not a pixel shader. Diff highlighting,
+navigation and editing remain native.
 
                                                   *diff-ribbons-setup*
 >lua
-  require("diff_ribbons").setup({ width = 9 })
+  require("diff_ribbons").setup({ width = 9, compact = true })
 <
 The width is in columns and can be 3 to 25. It applies to newly opened
 gutters. Adjacent vertical splits must have enough width for the gutter.
+
+Compact mode temporarily removes "filler" and "linematch" (which implies
+filler) from the global 'diffopt' while the attached two-pane diff is in
+the active tab. It restores them when you leave the tab or close the gutter.
+It also hides the right pane's number, sign, fold and status columns while
+attached, so ribbons meet the code. Use compact = false to keep native
+alignment and columns.
 
                                                  *diff-ribbons-attach*
 >lua
