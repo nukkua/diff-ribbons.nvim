@@ -6,7 +6,7 @@ or deletion. Each pane shows its own lines without dashed placeholders. The
 panes still use native diff highlighting, navigation, and editing.
 
 Inspired by [Zonvie's diff ribbons](https://github.com/akiyosi/zonvie/tree/main/contrib/shaders#diff_ribbonsglsl).
-In Kitty on Linux, ribbons are drawn at pixel resolution with smooth edges and
+In Kitty or WezTerm on Linux, ribbons are drawn at pixel resolution with smooth edges and
 hairline outlines that continue over the highlighted code. Other terminals and
 GUIs use partial block glyphs, so their edges are still cell-based. Neither
 renderer requires Zonvie.
@@ -36,10 +36,11 @@ number, sign, fold and status columns so the ribbons can meet the code. The
 plugin restores `diffopt` when you leave the tab and the columns when the gutter
 closes. Set `compact = false` to retain native alignment and columns.
 
-The pixel renderer activates automatically for compact diffs in a local Kitty
-session on Linux (x86-64 or arm64) with `termguicolors`. Under tmux, over SSH,
-or when terminal cell pixel dimensions are unavailable, it uses the glyph
-renderer instead. Set `kitty = false` to use glyphs in Kitty too.
+The pixel renderer activates automatically for compact diffs in direct Kitty
+and WezTerm sessions on Linux (x86-64 or arm64) with `termguicolors`. Under
+tmux or screen, over SSH, or when terminal cell pixel dimensions are
+unavailable, it uses the glyph renderer instead. Set `kitty = false` to
+disable the Kitty graphics protocol and use glyphs explicitly.
 
 The code blocks and their ribbons share backgrounds from your colorscheme:
 

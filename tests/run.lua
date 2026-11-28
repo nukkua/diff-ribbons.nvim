@@ -47,6 +47,17 @@ end
 
 do
   local kitty = require("diff_ribbons.kitty")
+  local support = kitty.supports_terminal
+  local wezterm = { TERM = "xterm-256color", TERM_PROGRAM = "WezTerm", WEZTERM_PANE = "0" }
+  eq(support({ TERM = "xterm-kitty", KITTY_WINDOW_ID = "1" }), true)
+  eq(support(wezterm), true)
+  eq(support(vim.tbl_extend("force", wezterm, { TERM = "wezterm" })), true)
+  eq(support(vim.tbl_extend("force", wezterm, { TERM = "screen-256color" })), false)
+  for _, key in ipairs({ "TMUX", "STY", "SSH_CONNECTION" }) do
+    eq(support(vim.tbl_extend("force", wezterm, { [key] = "1" })), false)
+  end
+  eq(support({ TERM = "xterm-256color", TERM_PROGRAM = "Konsole" }), false)
+  eq(support({ TERM = "xterm-kitty" }), false)
   eq(kitty.cell_size(), nil)
   local color = kitty.colors(0xa0c0f0, 0xffffff)
   local border = string.char(color[4], color[5], color[6], 255)

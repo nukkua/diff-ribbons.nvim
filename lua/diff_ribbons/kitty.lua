@@ -10,11 +10,18 @@ int ioctl(int fd, unsigned long request, ...);
 local id = 0x44520000
 local clear_pixel = string.char(0, 0, 0, 0)
 
+function M.supports_terminal(env)
+  if env.TMUX or env.STY or env.SSH_CONNECTION then return false end
+  if env.TERM == "xterm-kitty" and env.KITTY_WINDOW_ID then return true end
+  return env.TERM_PROGRAM == "WezTerm" and env.WEZTERM_PANE ~= nil
+    and (env.TERM == "xterm-256color" or env.TERM == "wezterm")
+end
+
 function M.cell_size()
   local uis = api.nvim_list_uis()
   if ffi.os ~= "Linux" or (ffi.arch ~= "x64" and ffi.arch ~= "arm64")
-    or vim.env.TERM ~= "xterm-kitty" or not vim.env.KITTY_WINDOW_ID or vim.env.TMUX
-    or vim.env.SSH_CONNECTION or #uis ~= 1 or not uis[1].stdout_tty or not vim.o.termguicolors then return end
+    or not M.supports_terminal(vim.env)
+    or #uis ~= 1 or not uis[1].stdout_tty or not vim.o.termguicolors then return end
   local size = ffi.new("struct diff_ribbons_winsize[1]")
   -- Neovim's embedded core inherits the terminal descriptors, not the controlling TTY.
   for fd = 0, 2 do
