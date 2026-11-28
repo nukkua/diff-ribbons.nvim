@@ -1,6 +1,7 @@
 local M = {}
 local api = vim.api
 local kitty = require("diff_ribbons.kitty")
+local find_moves = require("diff_ribbons.moves")
 local active = {}
 local width = 9
 local compact = true
@@ -12,6 +13,7 @@ local groups = {
   DiffRibbonsAdd = "DiffAdd",
   DiffRibbonsChange = "DiffChange",
   DiffRibbonsDelete = "DiffDelete",
+  DiffRibbonsMoved = "DiffText",
   DiffRibbonsGutter = "Normal",
 }
 local palette, pixel_palette, palette_version = {}, {}, 0
@@ -32,6 +34,9 @@ local function colors()
         fill = ink ~= nil or ctermink ~= nil,
         cut = (bg ~= nil and ink ~= nil) or (ctermbg ~= nil and ctermink ~= nil),
       }
+      if name == "DiffRibbonsMoved" then
+        ink, ctermink = ink or h.fg, ctermink or h.ctermfg
+      end
       pixel_palette[name] = ink and kitty.colors(ink, bg) or nil
       api.nvim_set_hl(0, name .. "Ink", { fg = ink or h.fg, ctermfg = ctermink or h.ctermfg })
       api.nvim_set_hl(0, name .. "Cut", { fg = bg, bg = ink, ctermfg = ctermbg, ctermbg = ctermink })
@@ -103,8 +108,8 @@ local function contents(buf)
   -- Native diff still works when recomputing a second diff would be expensive.
   if count > 25000 or api.nvim_buf_get_offset(buf, count) > 2 * 1024 * 1024 then return end
   local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
-  if count == 1 and lines[1] == "" then return "" end
-  return table.concat(lines, "\n") .. "\n"
+  if count == 1 and lines[1] == "" then return "", {} end
+  return table.concat(lines, "\n") .. "\n", lines
 end
 
 local function alignment_key(flag)
@@ -299,7 +304,10 @@ local function raster(changes, cells, height, compact_view)
         if start < stop or diagonal then
           grid[y] = grid[y] or {}
           local cell = grid[y][x]
-          if not cell or stop - start > cell[3] - cell[2] then grid[y][x] = { group, start, stop, diagonal } end
+          if not cell or (group == "DiffRibbonsMoved" and cell[1] ~= group)
+            or stop - start > cell[3] - cell[2] then
+            grid[y][x] = { group, start, stop, diagonal }
+          end
         end
       end
     end
@@ -464,7 +472,9 @@ local function redraw(s)
   local key = { a, api.nvim_buf_get_changedtick(a), b, api.nvim_buf_get_changedtick(b) }
   local changed = not vim.deep_equal(s.buffers, key)
   if changed then
-    s.buffers, s.old, s.new = key, contents(a), contents(b)
+    s.buffers = key
+    s.old, s.old_lines = contents(a)
+    s.new, s.new_lines = contents(b)
   end
   if s.compact and s.old and s.new and vim.o.diffexpr == "" then
     margin(s, compact_diff(s))
@@ -475,6 +485,11 @@ local function redraw(s)
   local diffopt = vim.o.diffopt
   if changed or s.diffopt ~= diffopt then
     s.diffopt, s.hunks = diffopt, s.old and s.new and hunks(s.old, s.new, diffopt) or {}
+    s.moves = s.old_lines and s.new_lines and find_moves(s.old_lines, s.new_lines, s.hunks) or {}
+    for _, move in ipairs(s.moves) do
+      move.kind = "DiffRibbonsMoved"
+      if s.reversed then move[1], move[3] = move[3], move[1] end
+    end
     if s.reversed then
       for i, h in ipairs(s.hunks) do
         local kind = h[2] == 0 and "DiffRibbonsAdd" or h[4] == 0 and "DiffRibbonsDelete"
@@ -486,6 +501,7 @@ local function redraw(s)
   cells, origin = surface(s, cells, height)
   local left, right = viewport(s.left, origin), viewport(s.right, origin)
   local changes = bands(s.hunks, left, right)
+  vim.list_extend(changes, bands(s.moves, left, right))
   if not paint_pixels(s, changes, cells, origin, height) then
     clear_pixels(s)
     paint(s, raster(changes, cells, height, s.compact), cells, height)
