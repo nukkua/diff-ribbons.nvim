@@ -46,6 +46,36 @@ local function filler()
 end
 
 do
+  local kitty = require("diff_ribbons.kitty")
+  eq(kitty.cell_size(), nil)
+  local color = kitty.colors(0xa0c0f0, 0xffffff)
+  local border = string.char(color[4], color[5], color[6], 255)
+  local fill = string.char(color[1], color[2], color[3], 255)
+  local empty = string.char(0, 0, 0, 0)
+  local changes = { { 1, 4, 3, 5, group = "change", lt = true, lb = true, rt = true, rb = true } }
+  local width, height, ch = 28, 54, 9
+  local raw = kitty.bitmap(changes, 20, height, 3, 5, ch, { change = color })
+  eq(#raw, width * height * 4)
+  local function pixel(x, y)
+    local i = (y * width + x) * 4 + 1
+    return raw:sub(i, i + 3)
+  end
+  eq({ pixel(0, ch), pixel(0, ch + 1), pixel(0, 4 * ch - 1) }, { border, empty, border })
+  eq({ pixel(width - 1, 3 * ch), pixel(width - 1, 3 * ch + 1), pixel(width - 1, 5 * ch - 1) },
+    { border, empty, border })
+  eq({ pixel(3, ch + 3), pixel(3, 4 * ch - 3), pixel(22, 3 * ch + 3), pixel(22, 5 * ch - 3) },
+    { fill, fill, fill, fill })
+  local antialias = false
+  for y = 0, height - 1 do
+    for x = 3, 22 do
+      local alpha = pixel(x, y):byte(4)
+      if alpha > 0 and alpha < 255 then antialias = true end
+    end
+  end
+  assert(antialias, "sloping edges lack pixel coverage")
+end
+
+do
   local before, after = pair({ "start", "one", "two", "three", "four", "five", "end" }, { "start", "end" })
   vim.wo[before].number, vim.wo[after].number = true, true
   vim.wo[after].signcolumn, vim.wo[after].foldcolumn, vim.wo[after].statuscolumn = "yes", "1", "%l"
@@ -181,6 +211,36 @@ do
   eq(api.nvim_get_hl(0, { name = "DiffRibbonsAdd" }).bg, 0x12ab34)
   eq(api.nvim_get_hl(0, { name = "DiffRibbonsDelete" }).link, "DiffDelete")
   wait_for(function() return api.nvim_get_hl(0, { name = "DiffRibbonsAddInk" }).fg == 0x12ab34 end)
+end
+
+do
+  local kitty = require("diff_ribbons.kitty")
+  local cell_size, send = kitty.cell_size, kitty.send
+  local raw
+  kitty.cell_size = function() return 5, 9 end
+  kitty.send = function(_, image)
+    raw = image
+    return true
+  end
+  local group = api.nvim_create_augroup("TestRibbonColors", { clear = true })
+  local function pixel(rgb) return string.char(rgb[1], rgb[2], rgb[3], 255) end
+  local old, new = { 0x12, 0xab, 0x34 }, { 0xab, 0x34, 0x12 }
+  local color = "#12ab34"
+  api.nvim_create_autocmd("ColorScheme", {
+    group = group, callback = function() api.nvim_set_hl(0, "DiffRibbonsAdd", { bg = color }) end,
+  })
+  vim.cmd.colorscheme("morning")
+  local before, after = pair({ "same" }, { "same", "added" })
+  local close = assert(ribbons.attach(before, after))
+  wait_for(function() return raw and raw:find(pixel(old), 1, true) end)
+  raw, color = nil, "#ab3412"
+  api.nvim_exec_autocmds("CmdlineLeave", { pattern = ":" })
+  vim.cmd.colorscheme("habamax")
+  wait_for(function() return raw and raw:find(pixel(new), 1, true) end)
+  close()
+  vim.cmd("tabclose!")
+  api.nvim_del_augroup_by_id(group)
+  kitty.cell_size, kitty.send = cell_size, send
 end
 
 print("diff-ribbons: all tests passed")

@@ -1,8 +1,10 @@
 local M = {}
 local api = vim.api
+local kitty = require("diff_ribbons.kitty")
 local active = {}
 local width = 9
 local compact = true
+local use_kitty = true
 local compact_owner
 local ns = api.nvim_create_namespace("diff_ribbons")
 local groups = {
@@ -11,7 +13,7 @@ local groups = {
   DiffRibbonsDelete = "DiffDelete",
   DiffRibbonsGutter = "Normal",
 }
-local palette, palette_version = {}, 0
+local palette, pixel_palette, palette_version = {}, {}, 0
 
 local function colors()
   local function resolved(name)
@@ -29,6 +31,7 @@ local function colors()
         fill = ink ~= nil or ctermink ~= nil,
         cut = (bg ~= nil and ink ~= nil) or (ctermbg ~= nil and ctermink ~= nil),
       }
+      pixel_palette[name] = ink and bg and kitty.colors(ink, bg) or nil
       api.nvim_set_hl(0, name .. "Ink", { fg = ink or h.fg, ctermfg = ctermink or h.ctermfg })
       api.nvim_set_hl(0, name .. "Cut", { fg = bg, bg = ink, ctermfg = ctermbg, ctermbg = ctermink })
     end
@@ -47,7 +50,10 @@ api.nvim_create_autocmd("ColorScheme", {
   group = api.nvim_create_augroup("DiffRibbonsHighlights", { clear = true }),
   callback = function()
     highlights()
-    vim.schedule(colors)
+    vim.schedule(function()
+      colors()
+      for _, s in pairs(active) do s.refresh() end
+    end)
   end,
 })
 
@@ -61,6 +67,10 @@ function M.setup(opts)
   if opts.compact ~= nil then
     assert(type(opts.compact) == "boolean", "compact must be a boolean")
     compact = opts.compact
+  end
+  if opts.kitty ~= nil then
+    assert(type(opts.kitty) == "boolean", "kitty must be a boolean")
+    use_kitty = opts.kitty
   end
 end
 
@@ -224,6 +234,26 @@ local function span(v, first, count)
   return (first < v.first and v.top or row_at(v, first)), (last > v.last and limit or end_at(v, last)), 0
 end
 
+local function bands(changes, left, right)
+  local result = {}
+  for _, h in ipairs(changes) do
+    local a, b, aa = span(left, h[1], h[2])
+    local c, d, cc = span(right, h[3], h[4])
+    if aa == 0 or cc == 0 or aa ~= cc then
+      local group = h.kind or (h[2] == 0 and "DiffRibbonsAdd"
+        or h[4] == 0 and "DiffRibbonsDelete" or "DiffRibbonsChange")
+      local old_end, new_end = h[1] + h[2] - 1, h[3] + h[4] - 1
+      result[#result + 1] = { a, b, c, d, group = group,
+        lt = aa == 0 and h[2] > 0 and h[1] >= left.first,
+        lb = aa == 0 and h[2] > 0 and old_end <= left.last,
+        rt = cc == 0 and h[4] > 0 and h[3] >= right.first,
+        rb = cc == 0 and h[4] > 0 and new_end <= right.last,
+      }
+    end
+  end
+  return result
+end
+
 local quadrants = { "▘", "▝", "▀", "▖", "▌", "▞", "▛", "▗", "▚", "▐", "▜", "▄", "▙", "▟", "█" }
 
 local function ribbon_at(a, b, c, d, x)
@@ -243,33 +273,29 @@ local function half(top, bottom, edge, bit)
   return (covers(edge) and bit or 0) + (covers(edge + 0.5) and bit * 4 or 0)
 end
 
-local function raster(changes, left, right, cells, height)
+local function raster(changes, cells, height)
   local grid = {}
   for _, h in ipairs(changes) do
-    local a, b, aa = span(left, h[1], h[2])
-    local c, d, cc = span(right, h[3], h[4])
-    if aa == 0 or cc == 0 or aa ~= cc then
-      local group = h.kind or (h[2] == 0 and "DiffRibbonsAdd"
-        or h[4] == 0 and "DiffRibbonsDelete" or "DiffRibbonsChange")
-      for x = 1, cells do
-        local pos = (x - 1) / (cells - 1)
-        local top, bottom = ribbon_at(a, b, c, d, pos)
-        local delta = 0.25 / (cells - 1)
-        local lt, lb = ribbon_at(a, b, c, d, math.max(0, pos - delta))
-        local rt, rb = ribbon_at(a, b, c, d, math.min(1, pos + delta))
-        local angled = x > 1 and x < cells and math.max(math.abs(lt - rt), math.abs(lb - rb)) >= 0.25
-        local first = angled and math.min(lt, rt) or top
-        local last = angled and math.max(lb, rb) or bottom
-        for y = math.max(1, math.floor(first) + 1), math.min(height, math.ceil(last)) do
-          local start = math.max(0, math.floor((top - y + 1) * 8 + 0.5))
-          local stop = math.min(8, math.floor((bottom - y + 1) * 8 + 0.5))
-          local mask = angled and (half(lt, lb, y - 1, 1) + half(rt, rb, y - 1, 2)) or 0
-          local diagonal = mask ~= 0 and mask ~= 3 and mask ~= 12 and mask ~= 15 and mask or nil
-          if start < stop or diagonal then
-            grid[y] = grid[y] or {}
-            local cell = grid[y][x]
-            if not cell or stop - start > cell[3] - cell[2] then grid[y][x] = { group, start, stop, diagonal } end
-          end
+    local a, b, c, d = unpack(h)
+    local group = h.group
+    for x = 1, cells do
+      local pos = (x - 1) / (cells - 1)
+      local top, bottom = ribbon_at(a, b, c, d, pos)
+      local delta = 0.25 / (cells - 1)
+      local lt, lb = ribbon_at(a, b, c, d, math.max(0, pos - delta))
+      local rt, rb = ribbon_at(a, b, c, d, math.min(1, pos + delta))
+      local angled = x > 1 and x < cells and math.max(math.abs(lt - rt), math.abs(lb - rb)) >= 0.25
+      local first = angled and math.min(lt, rt) or top
+      local last = angled and math.max(lb, rb) or bottom
+      for y = math.max(1, math.floor(first) + 1), math.min(height, math.ceil(last)) do
+        local start = math.max(0, math.floor((top - y + 1) * 8 + 0.5))
+        local stop = math.min(8, math.floor((bottom - y + 1) * 8 + 0.5))
+        local mask = angled and (half(lt, lb, y - 1, 1) + half(rt, rb, y - 1, 2)) or 0
+        local diagonal = mask ~= 0 and mask ~= 3 and mask ~= 12 and mask ~= 15 and mask or nil
+        if start < stop or diagonal then
+          grid[y] = grid[y] or {}
+          local cell = grid[y][x]
+          if not cell or stop - start > cell[3] - cell[2] then grid[y][x] = { group, start, stop, diagonal } end
         end
       end
     end
@@ -350,6 +376,34 @@ local function surface(s, cells, height)
   return cells + 2, row
 end
 
+local function paint_pixels(s, changes, cells, origin, height)
+  if not s.kitty or not s.overlay or not api.nvim_win_is_valid(s.overlay) or vim.fn.pumvisible() == 1 then return end
+  for _, win in ipairs(api.nvim_tabpage_list_wins(s.tab)) do
+    if win ~= s.overlay and api.nvim_win_get_config(win).relative ~= "" then return end
+  end
+  local cw, ch = kitty.cell_size()
+  if not cw then return end
+  if #changes == 0 then
+    paint(s, {}, cells, height)
+    kitty.clear(s)
+    return true
+  end
+  local left = api.nvim_win_get_position(s.left)[2] + vim.fn.getwininfo(s.left)[1].textoff
+  local right = api.nvim_win_get_position(s.right)[2] + api.nvim_win_get_width(s.right)
+  local gap = s.overlay_config.col
+  local width_px, height_px = (right - left) * cw, height * ch
+  if left > gap or gap + cells > right or width_px * height_px > 8 * 1024 * 1024 then return end
+  local key = { changes, cw, ch, left, right, gap, cells, origin, height, palette_version }
+  if vim.deep_equal(s.image_key, key) then return true end
+  local raw = kitty.bitmap(changes, cells * cw, height_px, (gap - left) * cw, (right - gap - cells) * cw, ch, pixel_palette)
+  if not raw then return end
+  paint(s, {}, cells, height)
+  if kitty.send(s, raw, origin, left, width_px, height_px) then
+    s.image_key = key
+    return true
+  end
+end
+
 local function redraw(s)
   if api.nvim_get_current_tabpage() ~= s.tab or not api.nvim_win_is_valid(s.win) then return end
   if not api.nvim_win_is_valid(s.before) or not api.nvim_win_is_valid(s.after) then return end
@@ -357,6 +411,7 @@ local function redraw(s)
   if cells < 3 or not vim.wo[s.before].diff or not vim.wo[s.after].diff then
     restore_alignment(s)
     margin(s, false)
+    kitty.clear(s)
     if s.overlay and api.nvim_win_is_valid(s.overlay) then api.nvim_win_close(s.overlay, true) end
     return paint(s, {}, cells, height)
   end
@@ -385,7 +440,11 @@ local function redraw(s)
   local origin
   cells, origin = surface(s, cells, height)
   local left, right = viewport(s.left, origin), viewport(s.right, origin)
-  paint(s, raster(s.hunks, left, right, cells, height), cells, height)
+  local changes = bands(s.hunks, left, right)
+  if not paint_pixels(s, changes, cells, origin, height) then
+    kitty.clear(s)
+    paint(s, raster(changes, cells, height), cells, height)
+  end
 end
 
 local function color_pane(win, additions)
@@ -418,6 +477,7 @@ local function detach(s)
   s.closed = true
   active[s.before] = nil
   api.nvim_del_augroup_by_id(s.group)
+  kitty.clear(s)
   restore_alignment(s)
   margin(s, false)
   s.restore_before()
@@ -445,6 +505,7 @@ function M.attach(before, after)
   local ok, win = pcall(api.nvim_open_win, buf, false, { split = "right", win = left, width = width, noautocmd = true })
   if not ok then api.nvim_buf_delete(buf, { force = true }); return end
   local s = { before = before, after = after, left = left, right = right, reversed = reversed, compact = compact,
+    kitty = compact and use_kitty,
     tab = tab, win = win, buf = buf, group = api.nvim_create_augroup("DiffRibbons" .. win, { clear = true }) }
   active[before] = s
   s.close = function() detach(s) end
@@ -471,14 +532,22 @@ function M.attach(before, after)
       if not s.closed then redraw(s) end
     end)
   end
-  api.nvim_create_autocmd({ "BufWinEnter", "ColorScheme", "DiffUpdated", "TabEnter", "WinScrolled", "WinResized" }, {
+  s.refresh = refresh
+  api.nvim_create_autocmd({ "BufWinEnter", "DiffUpdated", "TabEnter", "WinResized",
+    "VimResume", "CmdlineLeave", "CompleteChanged", "CompleteDone", "WinNew", "WinClosed" }, {
     group = s.group, callback = refresh,
   })
+  api.nvim_create_autocmd("WinScrolled", {
+    group = s.group, callback = function() s.image_key = nil; refresh() end,
+  })
   api.nvim_create_autocmd("TabLeave", {
-    group = s.group, callback = function() restore_alignment(s) end,
+    group = s.group, callback = function() kitty.clear(s); restore_alignment(s) end,
+  })
+  api.nvim_create_autocmd({ "VimSuspend", "VimLeavePre", "CmdlineEnter" }, {
+    group = s.group, callback = function() kitty.clear(s) end,
   })
   api.nvim_create_autocmd("OptionSet", {
-    group = s.group, pattern = { "diff", "diffopt", "diffexpr" }, callback = refresh,
+    group = s.group, pattern = { "diff", "diffopt", "diffexpr", "termguicolors" }, callback = refresh,
   })
   api.nvim_create_autocmd({ "TextChanged", "TextChangedI", "TextChangedP" }, {
     group = s.group, callback = function(ev)

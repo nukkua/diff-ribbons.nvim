@@ -3,12 +3,13 @@
                                                         *diff-ribbons*
 Requires Neovim 0.12+. Petal and Sepal can use the plugin when it is on the
 |runtimepath|. Each pane shows its own lines without filler by default.
-Ribbons use partial block glyphs, not a pixel shader. Diff highlighting,
-navigation and editing remain native.
+Ribbons are drawn at pixel resolution in Kitty on Linux, or with partial
+block glyphs elsewhere. Diff highlighting, navigation and editing remain
+native.
 
                                                   *diff-ribbons-setup*
 >lua
-  require("diff_ribbons").setup({ width = 9, compact = true })
+  require("diff_ribbons").setup({ width = 9, compact = true, kitty = true })
 <
 The width is in columns and can be 3 to 25. It applies to newly opened
 gutters. Adjacent vertical splits must have enough width for the gutter.
@@ -19,6 +20,11 @@ the active tab. It restores them when you leave the tab or close the gutter.
 It also hides the right pane's number, sign, fold and status columns while
 attached, so ribbons meet the code. Use compact = false to keep native
 alignment and columns.
+
+The Kitty pixel renderer applies to compact diffs in a local Kitty session
+on Linux (x86-64 or arm64) with 'termguicolors'. Under tmux, over SSH, or if
+the terminal does not report its cell pixel dimensions, it falls back to
+glyphs. Use kitty = false to always draw with glyphs.
 
                                                  *diff-ribbons-attach*
 >lua
