@@ -9,7 +9,6 @@ local use_kitty = true
 local compact_owner
 local ns = api.nvim_create_namespace("diff_ribbons")
 local image_ns = api.nvim_create_namespace("diff_ribbons_images")
-local edge_ns = api.nvim_create_namespace("diff_ribbons_edges")
 local groups = {
   DiffRibbonsAdd = "DiffAdd",
   DiffRibbonsChange = "DiffChange",
@@ -38,9 +37,7 @@ local function colors()
       if name == "DiffRibbonsMoved" then
         ink, ctermink = ink or h.fg, ctermink or h.ctermfg
       end
-      pixel_palette[name] = ink and kitty.colors(ink, bg) or nil
-      local p = pixel_palette[name]
-      api.nvim_set_hl(0, name .. "Edge", p and { sp = ("#%02x%02x%02x"):format(p[4], p[5], p[6]), underline = true } or {})
+      pixel_palette[name] = ink and kitty.colors(ink) or nil
       api.nvim_set_hl(0, name .. "Ink", { fg = ink or h.fg, ctermfg = ctermink or h.ctermfg })
       api.nvim_set_hl(0, name .. "Cut", { fg = bg, bg = ink, ctermfg = ctermbg, ctermbg = ctermink })
     end
@@ -251,13 +248,7 @@ local function bands(changes, left, right)
     if aa == 0 or cc == 0 or aa ~= cc then
       local group = h.kind or (h[2] == 0 and "DiffRibbonsAdd"
         or h[4] == 0 and "DiffRibbonsDelete" or "DiffRibbonsChange")
-      local old_end, new_end = h[1] + h[2] - 1, h[3] + h[4] - 1
-      result[#result + 1] = { a, b, c, d, group = group, hunk = h,
-        lt = aa == 0 and h[2] > 0 and h[1] >= left.first,
-        lb = aa == 0 and h[2] > 0 and old_end <= left.last,
-        rt = cc == 0 and h[4] > 0 and h[3] >= right.first,
-        rb = cc == 0 and h[4] > 0 and new_end <= right.last,
-      }
+      result[#result + 1] = { a, b, c, d, group = group, hunk = h }
     end
   end
   return result
@@ -401,41 +392,15 @@ local function surface(s, cells, height)
   return cells + 2, row
 end
 
-local function clear_edges(s)
-  for _, buf in ipairs(s.edges or {}) do
-    if api.nvim_buf_is_valid(buf) then api.nvim_buf_clear_namespace(buf, edge_ns, 0, -1) end
-  end
-  s.edges = nil
-end
-
--- Kitty placeholders only cover the gutter, so pane borders are underlines on the rows above/at each edge.
--- shortcut: a hunk starting at line 1 has no top border and wrapped edge lines underline every screen row.
-local function draw_edges(s, changes)
-  clear_edges(s)
-  local left, right = api.nvim_win_get_buf(s.left), api.nvim_win_get_buf(s.right)
-  s.edges = { left, right }
-  local function mark(buf, line, group)
-    if line >= 1 then api.nvim_buf_set_extmark(buf, edge_ns, line - 1, 0, { line_hl_group = group .. "Edge" }) end
-  end
-  for _, c in ipairs(changes) do
-    local h = c.hunk
-    if c.lt then mark(left, h[1] - 1, c.group) end
-    if c.lb then mark(left, h[1] + h[2] - 1, c.group) end
-    if c.rt then mark(right, h[3] - 1, c.group) end
-    if c.rb then mark(right, h[3] + h[4] - 1, c.group) end
-  end
-end
-
 local function clear_pixels(s)
   kitty.clear(s)
-  clear_edges(s)
   if s.placeholders and api.nvim_buf_is_valid(s.buf) then
     api.nvim_buf_clear_namespace(s.buf, image_ns, 0, -1)
   end
   s.placeholders = nil
 end
 
-local function place_pixels(s, first, rows, cells, changes)
+local function place_pixels(s, first, rows, cells)
   local hl = "DiffRibbonsImage" .. s.win
   api.nvim_set_hl(0, hl, { fg = s.virtual_id })
   api.nvim_buf_clear_namespace(s.buf, image_ns, 0, -1)
@@ -445,7 +410,6 @@ local function place_pixels(s, first, rows, cells, changes)
     })
   end
   s.placeholders = true
-  draw_edges(s, changes)
 end
 
 local function border_size(border, first, second)
@@ -509,7 +473,7 @@ local function paint_pixels(s, changes, cells, origin, height)
   if not raw then return nil, "a visible ribbon highlight lacks an RGB color" end
   paint(s, {}, cells, height)
   if kitty.send(s, raw, origin + row, left, width_px, height_px, target) then
-    if target.tmux then place_pixels(s, row, rows, cells, changes) end
+    if target.tmux then place_pixels(s, row, rows, cells) end
     s.image_key = key
     return true
   end

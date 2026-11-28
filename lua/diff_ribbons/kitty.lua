@@ -115,29 +115,13 @@ local function rgb(value)
   return math.floor(value / 65536), math.floor(value / 256) % 256, value % 256
 end
 
-local function mix(a, b, weight)
-  return math.floor(a + (b - a) * weight + 0.5)
-end
-
-function M.colors(fill, background)
-  local r, g, b = rgb(fill)
-  local br, bg, bb = rgb(background or fill)
-  local contrast = 0.213 * br + 0.715 * bg + 0.072 * bb < 128 and 255 or 0
-  return {
-    r, g, b,
-    mix(r, contrast, 0.40), mix(g, contrast, 0.40), mix(b, contrast, 0.40),
-  }
+function M.colors(fill)
+  return { rgb(fill) }
 end
 
 local function pack(r, g, b, a)
   local value = r + g * 256 + b * 65536 + a * 16777216
   return little_endian and value or bit.bswap(value)
-end
-
-local function rgba(color, coverage, border)
-  local k = math.min(1, border / coverage)
-  return pack(mix(color[1], color[4], k), mix(color[2], color[5], k),
-    mix(color[3], color[6], k), math.floor(coverage * 255 + 0.5))
 end
 
 local function overlap(lo, hi, y)
@@ -160,21 +144,10 @@ function M.bitmap(bands, gutter, height, left, right, cell_height, palette, row)
   local width = left + gutter + right
   local pixels = ffi.new("uint32_t[?]", width * height)
   local offset = (row or 0) * cell_height
-  local function edge(y, x, count, color)
-    if y < offset or y >= offset + height or y % 1 ~= 0 then return end
-    local first = (y - offset) * width + x
-    for i = first, first + count - 1 do pixels[i] = color end
-  end
   for _, h in ipairs(bands) do
     local color = palette[h.group]
     if not color then return end
     local a, b, c, d = h[1] * cell_height, h[2] * cell_height, h[3] * cell_height, h[4] * cell_height
-    local fill = pack(color[1], color[2], color[3], 255)
-    local accent = rgba(color, 1, 1)
-    if h.lt then edge(a, 0, left, accent) end
-    if h.lb then edge(b - 1, 0, left, accent) end
-    if h.rt then edge(c, left + gutter, right, accent) end
-    if h.rb then edge(d - 1, left + gutter, right, accent) end
     for x = 0, gutter - 1 do
       local t = (x + 0.5) / gutter
       t = t * t * (3 - 2 * t)
@@ -183,22 +156,13 @@ function M.bitmap(bands, gutter, height, left, right, cell_height, palette, row)
         local mid = (top + bottom) / 2
         top, bottom = mid - 0.5, mid + 0.5
       end
-      local thickness = math.min(1.25, (bottom - top) / 2)
-      local first = math.max(offset, math.floor(top))
-      local last = math.min(offset + height - 1, math.ceil(bottom) - 1)
-      local fill_first = math.min(last + 1, math.max(first, math.ceil(top + thickness)))
-      local fill_last = math.max(fill_first - 1, math.min(last, math.floor(bottom - thickness) - 1))
       local col = left + x - offset * width
-      local function border(y)
+      for y = math.max(offset, math.floor(top)), math.min(offset + height - 1, math.ceil(bottom) - 1) do
         local coverage = overlap(top, bottom, y)
         if coverage > 0 then
-          local fraction = overlap(top, top + thickness, y) + overlap(bottom - thickness, bottom, y)
-          pixels[y * width + col] = rgba(color, coverage, fraction)
+          pixels[y * width + col] = pack(color[1], color[2], color[3], math.floor(coverage * 255 + 0.5))
         end
       end
-      for y = first, fill_first - 1 do border(y) end
-      for y = fill_first, fill_last do pixels[y * width + col] = fill end
-      for y = fill_last + 1, last do border(y) end
     end
   end
   return ffi.string(pixels, width * height * 4)

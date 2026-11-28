@@ -94,13 +94,11 @@ do
   eq(kitty.placeholder(2, 2, 3), marker .. vim.fn.nr2char(0x30d) .. vim.fn.nr2char(0x30e) .. marker)
   eq(kitty.placeholder(999, 3), nil)
   eq(vim.fn.strdisplaywidth(kitty.placeholder(2, 3)), 3)
-  eq(kitty.colors(0, nil), { 0, 0, 0, 102, 102, 102 })
-  eq(kitty.colors(0xffffff, nil), { 255, 255, 255, 153, 153, 153 })
-  local color = kitty.colors(0xa0c0f0, 0xffffff)
-  local border = string.char(color[4], color[5], color[6], 255)
+  eq(kitty.colors(0xa0c0f0), { 0xa0, 0xc0, 0xf0 })
+  local color = kitty.colors(0xa0c0f0)
   local fill = string.char(color[1], color[2], color[3], 255)
   local empty = string.char(0, 0, 0, 0)
-  local changes = { { 1, 4, 3, 5, group = "change", lt = true, lb = true, rt = true, rb = true } }
+  local changes = { { 1, 4, 3, 5, group = "change" } }
   local width, height, ch = 28, 54, 9
   local raw = kitty.bitmap(changes, 20, height, 3, 5, ch, { change = color })
   eq(#raw, width * height * 4)
@@ -108,11 +106,10 @@ do
     local i = (y * width + x) * 4 + 1
     return raw:sub(i, i + 3)
   end
-  eq({ pixel(0, ch), pixel(0, ch + 1), pixel(0, 4 * ch - 1) }, { border, empty, border })
-  eq({ pixel(width - 1, 3 * ch), pixel(width - 1, 3 * ch + 1), pixel(width - 1, 5 * ch - 1) },
-    { border, empty, border })
-  eq({ pixel(3, ch + 3), pixel(3, 4 * ch - 3), pixel(22, 3 * ch + 3), pixel(22, 5 * ch - 3) },
-    { fill, fill, fill, fill })
+  -- No outline: the ribbon's edges are solid fill and the pane areas stay empty.
+  eq({ pixel(0, ch), pixel(width - 1, 3 * ch) }, { empty, empty })
+  eq({ pixel(3, ch + 1), pixel(3, ch + 3), pixel(3, 4 * ch - 3), pixel(22, 3 * ch + 3), pixel(22, 5 * ch - 2) },
+    { fill, fill, fill, fill, fill })
   local antialias = false
   for y = 0, height - 1 do
     for x = 3, 22 do
@@ -123,8 +120,8 @@ do
   assert(antialias, "sloping edges lack pixel coverage")
 
   local spans = {
-    { 3, 6, 5, 7, group = "change", lt = true, lb = true, rt = true, rb = true },
-    { 8, 8, 6, 7, group = "change", rt = true, rb = true },
+    { 3, 6, 5, 7, group = "change" },
+    { 8, 8, 6, 7, group = "change" },
   }
   local row, count = kitty.bounds(spans, 12)
   eq({ row, count }, { 2, 7 })
@@ -209,18 +206,9 @@ do
   eq(api.nvim_get_namespaces().diff_ribbons_actions, nil) -- actions draw no clickable labels
   eq(placement[1][3], 0)
   eq(placement[1][4].virt_text[1][1], kitty.placeholder(1, cells))
-  local edge_ns = api.nvim_get_namespaces().diff_ribbons_edges
-  local function edges(b)
-    return vim.tbl_map(function(m) return { m[2], m[4].line_hl_group } end,
-      api.nvim_buf_get_extmarks(b, edge_ns, 0, -1, { details = true }))
-  end
-  -- Placeholders stay in the gutter, so the panes carry the ribbon's edges.
-  eq(edges(after_buf), { { 0, "DiffRibbonsAddEdge" }, { 1, "DiffRibbonsAddEdge" } })
-  eq(edges(api.nvim_win_get_buf(before)), {})
   api.nvim_buf_set_lines(after_buf, 0, -1, false, { "same", "end" })
   api.nvim_exec_autocmds("TextChanged", { buffer = after_buf })
   wait_for(function() return #api.nvim_buf_get_extmarks(buf, image_ns, 0, -1, {}) == 0 end)
-  eq(edges(after_buf), {})
   close()
   kitty.target, kitty.send = target, send
   vim.cmd("tabclose!")
