@@ -41,17 +41,119 @@ local function marks(buf, group)
     api.nvim_buf_get_extmarks(buf, ns, 0, -1, { details = true }))
 end
 
+local function filler()
+  return vim.tbl_contains(vim.split(vim.o.diffopt, ","), "filler")
+end
+
+do
+  local kitty = require("diff_ribbons.kitty")
+  local support = kitty.supports_terminal
+  local wezterm = { TERM = "xterm-256color", TERM_PROGRAM = "WezTerm", WEZTERM_PANE = "0" }
+  eq(support({ TERM = "xterm-kitty", KITTY_WINDOW_ID = "1" }), true)
+  eq(support(wezterm), true)
+  eq(support(vim.tbl_extend("force", wezterm, { TERM = "wezterm" })), true)
+  eq(support(vim.tbl_extend("force", wezterm, { TERM = "screen-256color" })), false)
+  for _, key in ipairs({ "TMUX", "STY", "SSH_CONNECTION" }) do
+    eq(support(vim.tbl_extend("force", wezterm, { [key] = "1" })), false)
+  end
+  eq(support({ TERM = "xterm-256color", TERM_PROGRAM = "Konsole" }), false)
+  eq(support({ TERM = "xterm-kitty" }), false)
+  eq(kitty.cell_size(), nil)
+  local color = kitty.colors(0xa0c0f0, 0xffffff)
+  local border = string.char(color[4], color[5], color[6], 255)
+  local fill = string.char(color[1], color[2], color[3], 255)
+  local empty = string.char(0, 0, 0, 0)
+  local changes = { { 1, 4, 3, 5, group = "change", lt = true, lb = true, rt = true, rb = true } }
+  local width, height, ch = 28, 54, 9
+  local raw = kitty.bitmap(changes, 20, height, 3, 5, ch, { change = color })
+  eq(#raw, width * height * 4)
+  local function pixel(x, y)
+    local i = (y * width + x) * 4 + 1
+    return raw:sub(i, i + 3)
+  end
+  eq({ pixel(0, ch), pixel(0, ch + 1), pixel(0, 4 * ch - 1) }, { border, empty, border })
+  eq({ pixel(width - 1, 3 * ch), pixel(width - 1, 3 * ch + 1), pixel(width - 1, 5 * ch - 1) },
+    { border, empty, border })
+  eq({ pixel(3, ch + 3), pixel(3, 4 * ch - 3), pixel(22, 3 * ch + 3), pixel(22, 5 * ch - 3) },
+    { fill, fill, fill, fill })
+  local antialias = false
+  for y = 0, height - 1 do
+    for x = 3, 22 do
+      local alpha = pixel(x, y):byte(4)
+      if alpha > 0 and alpha < 255 then antialias = true end
+    end
+  end
+  assert(antialias, "sloping edges lack pixel coverage")
+
+  local spans = {
+    { 3, 6, 5, 7, group = "change", lt = true, lb = true, rt = true, rb = true },
+    { 8, 8, 6, 7, group = "change", rt = true, rb = true },
+  }
+  local row, count = kitty.bounds(spans, 12)
+  eq({ row, count }, { 2, 7 })
+  eq({ kitty.bounds({}, 1) }, { 0, 0 })
+  local full = kitty.bitmap(spans, 20, 12 * ch, 3, 5, ch, { change = color })
+  local crop = kitty.bitmap(spans, 20, count * ch, 3, 5, ch, { change = color }, row)
+  local row_bytes = width * ch * 4
+  assert(crop == full:sub(row * row_bytes + 1, (row + count) * row_bytes), "cropping shifted ribbon pixels")
+end
+
+do
+  local before, after = pair({ "same", "one", "two", "three", "end" }, { "same", "end" })
+  vim.wo[after].number = true
+  local diffopt = vim.o.diffopt
+  local close = assert(ribbons.attach(before, after))
+  local gap, buf = gutter()
+  wait_for(function() return #marks(buf, "Delete") > 0 end)
+  eq(api.nvim_tabpage_list_wins(0), { before, gap, after })
+  eq({ vim.o.diffopt, vim.wo[after].number }, { diffopt, true })
+  assert(api.nvim_win_text_height(after, { start_row = 1, end_row = 1, end_vcol = 0 }).fill > 0)
+  for _, mark in ipairs(marks(buf, "Delete")) do
+    local virt = mark[4].virt_text
+    assert(not virt or not ("▘▝▖▌▞▛▗▚▐▜▙▟"):find(virt[1][1], 1, true), "fallback used compact-mode quadrants")
+  end
+  close()
+  vim.cmd("tabclose!")
+end
+
+ribbons.setup({ kitty = false })
+
 do
   local before, after = pair({ "start", "one", "two", "three", "four", "five", "end" }, { "start", "end" })
-  assert(ribbons.attach(before, after))
+  vim.wo[before].number, vim.wo[after].number = true, true
+  vim.wo[after].signcolumn, vim.wo[after].foldcolumn, vim.wo[after].statuscolumn = "yes", "1", "%l"
+  assert(filler(), "test needs native filler enabled")
+  local close = assert(ribbons.attach(before, after))
   local gap, buf = gutter()
-  local tip
+  local tips
   wait_for(function()
-    tip = vim.iter(marks(buf, "Delete")):find(function(m) return m[3] == api.nvim_win_get_width(gap) - 1 end)
-    return tip ~= nil
+    tips = vim.tbl_filter(function(m) return m[3] == api.nvim_win_get_width(gap) + 1 end, marks(buf, "Delete"))
+    return #tips > 0
   end)
-  eq(tip[4].virt_text[1][1], "━")
+  eq(#tips, 2)
+  eq({ tips[1][2], tips[2][2] }, { 0, 1 })
+  assert(tips[1][4].virt_text and tips[2][4].virt_text, "tip is not fractional at the line boundary")
+  eq(api.nvim_win_text_height(after, { start_row = 1, end_row = 1, end_vcol = 0 }).fill, 0)
+  local overlays = vim.tbl_filter(function(w) return api.nvim_win_get_config(w).relative ~= "" end,
+    api.nvim_tabpage_list_wins(0))
+  eq(#overlays, 1)
+  local overlay = api.nvim_win_get_config(overlays[1])
+  eq(overlay.col, api.nvim_win_get_position(gap)[2] - 1)
+  eq(overlay.width, api.nvim_win_get_width(gap) + 2)
+  eq(overlay.focusable, false)
+  eq(overlay.mouse, false)
+  eq(vim.wo[before].number, true)
+  eq({ vim.wo[after].number, vim.wo[after].signcolumn, vim.wo[after].foldcolumn, vim.wo[after].statuscolumn },
+    { false, "no", "0", "" })
+  assert(vim.iter(marks(buf, "Delete")):any(function(m)
+    return m[4].virt_text and vim.fn.stridx("▘▝▖▌▞▛▗▚▐▜▙▟", m[4].virt_text[1][1]) >= 0
+  end), "steep edge lacked quadrant glyphs")
+  close()
+  eq({ vim.wo[after].number, vim.wo[after].signcolumn, vim.wo[after].foldcolumn, vim.wo[after].statuscolumn },
+    { true, "yes", "1", "%l" })
+  eq(api.nvim_win_is_valid(overlays[1]), false)
   vim.cmd("tabclose!")
+  wait_for(filler)
 end
 
 do
@@ -73,7 +175,7 @@ do
   assert(#marks(buf, "Delete") > 0, "deleted lines had no ribbon")
   assert(#marks(buf, "Change") > 0, "replaced line had no ribbon")
   assert(vim.iter(marks(buf, "Add")):any(function(m) return m[4].virt_text ~= nil end), "taper lacked sub-cell edges")
-  eq(vim.o.diffopt, diffopt)
+  eq(filler(), false)
   eq(api.nvim_buf_get_lines(before_buf, 0, -1, false), old)
   eq(api.nvim_buf_get_lines(after_buf, 0, -1, false), new)
 
@@ -82,12 +184,23 @@ do
   vim.cmd.wincmd("l")
   eq(api.nvim_get_current_win(), after)
 
+  local tab = api.nvim_get_current_tabpage()
+  vim.cmd.tabnew()
+  eq(vim.o.diffopt, diffopt)
+  api.nvim_set_current_tabpage(tab)
+  wait_for(function() return not filler() end)
+  local spare = api.nvim_list_tabpages()[#api.nvim_list_tabpages()]
+  if spare ~= tab then vim.cmd.tabclose(vim.api.nvim_tabpage_get_number(spare)) end
+  vim.opt.diffopt:append("iwhite")
+
   api.nvim_buf_set_lines(after_buf, 0, -1, false, old)
   api.nvim_exec_autocmds("TextChanged", { buffer = after_buf })
   wait_for(function() return #api.nvim_buf_get_extmarks(buf, ns, 0, -1, {}) == 0 end)
   close()
   close()
   eq(api.nvim_win_is_valid(gap), false)
+  eq(vim.o.diffopt, diffopt .. ",iwhite")
+  vim.o.diffopt = diffopt
   eq(vim.wo[before].winhighlight, "Normal:Comment,DiffAdd:Error")
   eq(vim.wo[after].winhighlight, "")
   eq(vim.wo[before].diff and vim.wo[after].diff, true)
@@ -104,6 +217,20 @@ do
   eq(#marks(buf, "Add"), 0)
   api.nvim_win_close(before, true)
   wait_for(function() return not api.nvim_win_is_valid(gap) end)
+  vim.cmd("tabclose!")
+end
+
+do
+  local before, after = pair({ "same" }, { "same", "added" })
+  vim.wo[after].number = true
+  ribbons.setup({ compact = false })
+  local close = assert(ribbons.attach(before, after))
+  local _, buf = gutter()
+  wait_for(function() return #marks(buf, "Add") > 0 end)
+  eq(filler(), true)
+  eq(vim.wo[after].number, true)
+  close()
+  ribbons.setup({ compact = true })
   vim.cmd("tabclose!")
 end
 
@@ -127,6 +254,37 @@ do
   eq(api.nvim_get_hl(0, { name = "DiffRibbonsAdd" }).bg, 0x12ab34)
   eq(api.nvim_get_hl(0, { name = "DiffRibbonsDelete" }).link, "DiffDelete")
   wait_for(function() return api.nvim_get_hl(0, { name = "DiffRibbonsAddInk" }).fg == 0x12ab34 end)
+end
+
+do
+  local kitty = require("diff_ribbons.kitty")
+  ribbons.setup({ kitty = true })
+  local cell_size, send = kitty.cell_size, kitty.send
+  local raw
+  kitty.cell_size = function() return 5, 9 end
+  kitty.send = function(_, image)
+    raw = image
+    return true
+  end
+  local group = api.nvim_create_augroup("TestRibbonColors", { clear = true })
+  local function pixel(rgb) return string.char(rgb[1], rgb[2], rgb[3], 255) end
+  local old, new = { 0x12, 0xab, 0x34 }, { 0xab, 0x34, 0x12 }
+  local color = "#12ab34"
+  api.nvim_create_autocmd("ColorScheme", {
+    group = group, callback = function() api.nvim_set_hl(0, "DiffRibbonsAdd", { bg = color }) end,
+  })
+  vim.cmd.colorscheme("morning")
+  local before, after = pair({ "same" }, { "same", "added" })
+  local close = assert(ribbons.attach(before, after))
+  wait_for(function() return raw and raw:find(pixel(old), 1, true) end)
+  raw, color = nil, "#ab3412"
+  api.nvim_exec_autocmds("CmdlineLeave", { pattern = ":" })
+  vim.cmd.colorscheme("habamax")
+  wait_for(function() return raw and raw:find(pixel(new), 1, true) end)
+  close()
+  vim.cmd("tabclose!")
+  api.nvim_del_augroup_by_id(group)
+  kitty.cell_size, kitty.send = cell_size, send
 end
 
 print("diff-ribbons: all tests passed")

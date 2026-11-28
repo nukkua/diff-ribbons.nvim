@@ -2,15 +2,29 @@
 
                                                         *diff-ribbons*
 Requires Neovim 0.12+. Petal and Sepal can use the plugin when it is on the
-|runtimepath|. Ribbons draw with terminal cells and partial block glyphs;
-they do not change native diff alignment, navigation, or editing.
+|runtimepath|. Ribbons are drawn at pixel resolution in Kitty or WezTerm on
+Linux. Elsewhere it uses character ribbons with native alignment and filler.
+Diff highlighting, navigation and editing remain native.
 
                                                   *diff-ribbons-setup*
 >lua
-  require("diff_ribbons").setup({ width = 9 })
+  require("diff_ribbons").setup({ width = 9, compact = true, kitty = true })
 <
 The width is in columns and can be 3 to 25. It applies to newly opened
 gutters. Adjacent vertical splits must have enough width for the gutter.
+
+In the pixel view, compact mode removes "filler" and "linematch" (which implies
+filler) from the global 'diffopt' while the attached two-pane diff is in
+the active tab. It restores them when you leave the tab or close the gutter.
+It also hides the right pane's number, sign, fold and status columns while
+attached, so ribbons meet the code. Use compact = false to keep native
+alignment and columns and draw character ribbons.
+
+The pixel renderer uses the Kitty graphics protocol for compact diffs in
+direct Kitty and WezTerm on Linux (x86-64 or arm64) with 'termguicolors'.
+Under tmux or screen, over SSH, or if the terminal does not report cell
+pixel dimensions, it draws aligned character ribbons. Set kitty = false
+to force character ribbons while retaining your chosen compact setting.
 
                                                  *diff-ribbons-attach*
 >lua
@@ -18,7 +32,7 @@ gutters. Adjacent vertical splits must have enough width for the gutter.
 <
 Both windows must already be in native diff mode in the current tab. The
 return value is a function that closes the gutter, or nil when it cannot
-be opened. Closing either diff pane also closes the gutter.
+open a gutter. Closing either diff pane also closes the gutter.
 
                                              *diff-ribbons-highlights*
 The block and ribbon highlights link to the current colorscheme by default:
