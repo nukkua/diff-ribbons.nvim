@@ -1,6 +1,7 @@
 local M = {}
 local api, uv = vim.api, vim.uv
 local ffi = require("ffi")
+local bit = require("bit")
 
 ffi.cdef([[
 struct diff_ribbons_winsize { unsigned short rows, cols, width, height; };
@@ -8,7 +9,7 @@ int ioctl(int fd, unsigned long request, ...);
 ]])
 
 local id = 0x44520000
-local clear_pixel = string.char(0, 0, 0, 0)
+local little_endian = ffi.abi("le")
 
 function M.supports_terminal(env)
   if env.TMUX or env.STY or env.SSH_CONNECTION then return false end
@@ -51,9 +52,14 @@ function M.colors(fill, background)
   }
 end
 
+local function pack(r, g, b, a)
+  local value = r + g * 256 + b * 65536 + a * 16777216
+  return little_endian and value or bit.bswap(value)
+end
+
 local function rgba(color, coverage, border)
   local k = math.min(1, border / coverage)
-  return string.char(mix(color[1], color[4], k), mix(color[2], color[5], k),
+  return pack(mix(color[1], color[4], k), mix(color[2], color[5], k),
     mix(color[3], color[6], k), math.floor(coverage * 255 + 0.5))
 end
 
@@ -61,19 +67,39 @@ local function overlap(lo, hi, y)
   return math.max(0, math.min(hi, y + 1) - math.max(lo, y))
 end
 
-function M.bitmap(bands, gutter, height, left, right, cell_height, palette)
-  local rows, left_edge, right_edge = {}, {}, {}
+function M.bounds(bands, height)
+  if #bands == 0 then return 0, 0 end
+  local top, bottom = height, 0
+  for _, h in ipairs(bands) do
+    top = math.min(top, h[1], h[3])
+    bottom = math.max(bottom, h[2], h[4])
+  end
+  local first = math.max(0, math.floor(top) - 1)
+  local last = math.min(height, math.ceil(bottom) + 1)
+  return first, math.max(0, last - first)
+end
+
+function M.bitmap(bands, gutter, height, left, right, cell_height, palette, row)
+  local width = left + gutter + right
+  local pixels = ffi.new("uint32_t[?]", width * height)
+  local offset = (row or 0) * cell_height
+  local function edge(y, x, count, color)
+    if y < offset or y >= offset + height or y % 1 ~= 0 then return end
+    local first = (y - offset) * width + x
+    for i = first, first + count - 1 do pixels[i] = color end
+  end
   for _, h in ipairs(bands) do
     local color = palette[h.group]
     if not color then return end
     local a, b, c, d = h[1] * cell_height, h[2] * cell_height, h[3] * cell_height, h[4] * cell_height
+    local fill = pack(color[1], color[2], color[3], 255)
     local accent = rgba(color, 1, 1)
-    if h.lt then left_edge[a] = accent end
-    if h.lb then left_edge[b - 1] = accent end
-    if h.rt then right_edge[c] = accent end
-    if h.rb then right_edge[d - 1] = accent end
-    for x = 1, gutter do
-      local t = (x - 0.5) / gutter
+    if h.lt then edge(a, 0, left, accent) end
+    if h.lb then edge(b - 1, 0, left, accent) end
+    if h.rt then edge(c, left + gutter, right, accent) end
+    if h.rb then edge(d - 1, left + gutter, right, accent) end
+    for x = 0, gutter - 1 do
+      local t = (x + 0.5) / gutter
       t = t * t * (3 - 2 * t)
       local top, bottom = a + (c - a) * t, b + (d - b) * t
       if bottom - top < 1 then
@@ -81,25 +107,24 @@ function M.bitmap(bands, gutter, height, left, right, cell_height, palette)
         top, bottom = mid - 0.5, mid + 0.5
       end
       local thickness = math.min(1.25, (bottom - top) / 2)
-      for y = math.max(0, math.floor(top)), math.min(height - 1, math.ceil(bottom) - 1) do
+      local first = math.max(offset, math.floor(top))
+      local last = math.min(offset + height - 1, math.ceil(bottom) - 1)
+      local fill_first = math.min(last + 1, math.max(first, math.ceil(top + thickness)))
+      local fill_last = math.max(fill_first - 1, math.min(last, math.floor(bottom - thickness) - 1))
+      local col = left + x - offset * width
+      local function border(y)
         local coverage = overlap(top, bottom, y)
         if coverage > 0 then
-          local border = overlap(top, top + thickness, y) + overlap(bottom - thickness, bottom, y)
-          rows[y] = rows[y] or {}
-          rows[y][x] = rgba(color, coverage, border)
+          local fraction = overlap(top, top + thickness, y) + overlap(bottom - thickness, bottom, y)
+          pixels[y * width + col] = rgba(color, coverage, fraction)
         end
       end
+      for y = first, fill_first - 1 do border(y) end
+      for y = fill_first, fill_last do pixels[y * width + col] = fill end
+      for y = fill_last + 1, last do border(y) end
     end
   end
-
-  local out, blank = {}, string.rep(clear_pixel, gutter)
-  for y = 0, height - 1 do
-    local row = rows[y]
-    if row then for x = 1, gutter do row[x] = row[x] or clear_pixel end end
-    out[y + 1] = string.rep(left_edge[y] or clear_pixel, left)
-      .. (row and table.concat(row) or blank) .. string.rep(right_edge[y] or clear_pixel, right)
-  end
-  return table.concat(out)
+  return ffi.string(pixels, width * height * 4)
 end
 
 local function command(params, payload)

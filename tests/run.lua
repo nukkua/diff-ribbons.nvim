@@ -84,7 +84,31 @@ do
     end
   end
   assert(antialias, "sloping edges lack pixel coverage")
+
+  local spans = {
+    { 3, 6, 5, 7, group = "change", lt = true, lb = true, rt = true, rb = true },
+    { 8, 8, 6, 7, group = "change", rt = true, rb = true },
+  }
+  local row, count = kitty.bounds(spans, 12)
+  eq({ row, count }, { 2, 7 })
+  eq({ kitty.bounds({}, 1) }, { 0, 0 })
+  local full = kitty.bitmap(spans, 20, 12 * ch, 3, 5, ch, { change = color })
+  local crop = kitty.bitmap(spans, 20, count * ch, 3, 5, ch, { change = color }, row)
+  local row_bytes = width * ch * 4
+  assert(crop == full:sub(row * row_bytes + 1, (row + count) * row_bytes), "cropping shifted ribbon pixels")
 end
+
+do
+  local before, after = pair({ "same", "removed" }, { "same" })
+  vim.wo[after].number = true
+  local diffopt, winhl = vim.o.diffopt, vim.wo[after].winhighlight
+  eq(ribbons.attach(before, after), nil)
+  eq(api.nvim_tabpage_list_wins(0), { before, after })
+  eq({ vim.o.diffopt, vim.wo[after].winhighlight, vim.wo[after].number }, { diffopt, winhl, true })
+  vim.cmd("tabclose!")
+end
+
+ribbons.setup({ kitty = false })
 
 do
   local before, after = pair({ "start", "one", "two", "three", "four", "five", "end" }, { "start", "end" })
@@ -226,6 +250,7 @@ end
 
 do
   local kitty = require("diff_ribbons.kitty")
+  ribbons.setup({ kitty = true })
   local cell_size, send = kitty.cell_size, kitty.send
   local raw
   kitty.cell_size = function() return 5, 9 end

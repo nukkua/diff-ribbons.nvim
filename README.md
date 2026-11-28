@@ -6,10 +6,9 @@ or deletion. Each pane shows its own lines without dashed placeholders. The
 panes still use native diff highlighting, navigation, and editing.
 
 Inspired by [Zonvie's diff ribbons](https://github.com/akiyosi/zonvie/tree/main/contrib/shaders#diff_ribbonsglsl).
-In Kitty or WezTerm on Linux, ribbons are drawn at pixel resolution with smooth edges and
-hairline outlines that continue over the highlighted code. Other terminals and
-GUIs use partial block glyphs, so their edges are still cell-based. Neither
-renderer requires Zonvie.
+In Kitty or WezTerm on Linux, ribbons are drawn at pixel resolution with smooth
+edges and hairline outlines that continue over the highlighted code. Other
+terminals and GUIs keep the plain native diff by default. No Zonvie required.
 
 ## Install and configure
 
@@ -22,7 +21,7 @@ vim.pack.add({ "https://github.com/nukkua/diff-ribbons.nvim" })
 Petal and Sepal pick it up when installed on the runtime path. For your own
 integration, call `require("diff_ribbons").attach(before_win, after_win)` after
 turning on native diff mode in two adjacent, side-by-side splits. It returns a
-function to close the gutter, or `nil` if the layout has insufficient space.
+function to close the gutter, or `nil` if it leaves the native diff unchanged.
 Closing either pane also closes the gutter.
 
 ```lua
@@ -39,8 +38,8 @@ closes. Set `compact = false` to retain native alignment and columns.
 The pixel renderer activates automatically for compact diffs in direct Kitty
 and WezTerm sessions on Linux (x86-64 or arm64) with `termguicolors`. Under
 tmux or screen, over SSH, or when terminal cell pixel dimensions are
-unavailable, it uses the glyph renderer instead. Set `kitty = false` to
-disable the Kitty graphics protocol and use glyphs explicitly.
+unavailable, the plugin leaves the native diff untouched. If you explicitly
+want terminal-cell ribbons instead, set `kitty = false` to opt in to glyphs.
 
 The code blocks and their ribbons share backgrounds from your colorscheme:
 

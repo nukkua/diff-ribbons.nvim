@@ -383,7 +383,8 @@ local function paint_pixels(s, changes, cells, origin, height)
   end
   local cw, ch = kitty.cell_size()
   if not cw then return end
-  if #changes == 0 then
+  local row, rows = kitty.bounds(changes, height)
+  if rows <= 0 then
     paint(s, {}, cells, height)
     kitty.clear(s)
     return true
@@ -391,14 +392,15 @@ local function paint_pixels(s, changes, cells, origin, height)
   local left = api.nvim_win_get_position(s.left)[2] + vim.fn.getwininfo(s.left)[1].textoff
   local right = api.nvim_win_get_position(s.right)[2] + api.nvim_win_get_width(s.right)
   local gap = s.overlay_config.col
-  local width_px, height_px = (right - left) * cw, height * ch
+  local width_px, height_px = (right - left) * cw, rows * ch
   if left > gap or gap + cells > right or width_px * height_px > 8 * 1024 * 1024 then return end
   local key = { changes, cw, ch, left, right, gap, cells, origin, height, palette_version }
   if vim.deep_equal(s.image_key, key) then return true end
-  local raw = kitty.bitmap(changes, cells * cw, height_px, (gap - left) * cw, (right - gap - cells) * cw, ch, pixel_palette)
+  local raw = kitty.bitmap(changes, cells * cw, height_px, (gap - left) * cw,
+    (right - gap - cells) * cw, ch, pixel_palette, row)
   if not raw then return end
   paint(s, {}, cells, height)
-  if kitty.send(s, raw, origin, left, width_px, height_px) then
+  if kitty.send(s, raw, origin + row, left, width_px, height_px) then
     s.image_key = key
     return true
   end
@@ -487,13 +489,14 @@ local function detach(s)
 end
 
 --- Add a ribbon gutter between two existing native diff windows.
---- Returns a detach function, or nil if no gutter can fit.
+--- Returns a detach function, or nil if no gutter was opened.
 function M.attach(before, after)
   if before == after or not api.nvim_win_is_valid(before) or not api.nvim_win_is_valid(after) then return end
   local tab = api.nvim_get_current_tabpage()
   if api.nvim_win_get_tabpage(before) ~= tab or api.nvim_win_get_tabpage(after) ~= tab then return end
   if not vim.wo[before].diff or not vim.wo[after].diff then return end
   if active[before] and active[before].after == after then return active[before].close end
+  if use_kitty and not kitty.cell_size() then return end
   local p, q = api.nvim_win_get_position(before), api.nvim_win_get_position(after)
   local left, right, reversed = before, after, false
   if p[2] > q[2] then left, right, p, q, reversed = after, before, q, p, true end
