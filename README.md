@@ -5,6 +5,11 @@ connect changes across the center gutter and narrow to a point for an insertion
 or deletion. Each pane shows its own lines without dashed placeholders. The
 panes still use native diff highlighting, navigation, and editing.
 
+Moved blocks get a separate ribbon connecting their old and new locations.
+Detection looks for matching text in different diff hunks, ignoring indentation
+and trailing whitespace. It needs a unique match of at least three nonblank
+lines and leaves ambiguous repeats alone.
+
 Inspired by [Zonvie's diff ribbons](https://github.com/akiyosi/zonvie/tree/main/contrib/shaders#diff_ribbonsglsl).
 In Kitty or WezTerm on Linux, ribbons are drawn at pixel resolution with smooth
 edges and hairline outlines. The gutter follows your colorscheme, including
@@ -60,7 +65,11 @@ The code blocks and their ribbons share backgrounds from your colorscheme:
 | `DiffRibbonsAdd` | `DiffAdd` |
 | `DiffRibbonsChange` | `DiffChange` |
 | `DiffRibbonsDelete` | `DiffDelete` |
+| `DiffRibbonsMoved` | `DiffText` |
 | `DiffRibbonsGutter` | `Normal` |
+
+A moved ribbon uses its highlight's background, or its foreground if no
+background is set. Its code keeps the native add/delete highlights.
 
 A colorscheme can define these groups directly. Otherwise, to override one,
 set it after loading your colorscheme (or in your own `ColorScheme` handler):

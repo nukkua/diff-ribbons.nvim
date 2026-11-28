@@ -45,6 +45,27 @@ local function filler()
   return vim.tbl_contains(vim.split(vim.o.diffopt, ","), "filler")
 end
 
+local function moved_pair()
+  local old = { "start", "local function moved()", "  work()", "end" }
+  local new = { "start" }
+  for i = 1, 8 do
+    old[#old + 1], new[#new + 1] = "unchanged " .. i, "unchanged " .. i
+  end
+  vim.list_extend(new, { "  local function moved()", "    work()", "  end" })
+  return pair(old, new)
+end
+
+do
+  local find_moves = require("diff_ribbons.moves")
+  local source = { "gone", "  alpha", "", "  beta", "gamma", "stable" }
+  local destination = { "stable", "alpha ", " ", "beta", "gamma", "added" }
+  eq(find_moves(source, destination, { { 1, 5, 0, 0 }, { 6, 0, 2, 5 } }), { { 2, 4, 2, 4 } })
+  eq(find_moves(source, destination, { { 2, 3, 0, 0 }, { 6, 0, 2, 3 } }), {})
+  eq(find_moves(source, destination, { { 1, 6, 1, 6 } }), {})
+  local repeated = vim.list_extend(vim.deepcopy(destination), { "alpha", "", "beta", "gamma" })
+  eq(find_moves(source, repeated, { { 1, 5, 0, 0 }, { 6, 0, 2, 9 } }), {})
+end
+
 do
   local kitty = require("diff_ribbons.kitty")
   local support = kitty.supports_terminal
@@ -312,6 +333,28 @@ do
 end
 
 do
+  ribbons.setup({ compact = false })
+  local before, after, _, after_buf = moved_pair()
+  local close = assert(ribbons.attach(after, before))
+  local gap, buf = gutter()
+  wait_for(function() return #marks(buf, "Moved") > 0 end)
+  assert(filler(), "aligned move ribbons removed filler")
+  local left, right = {}, {}
+  for _, mark in ipairs(marks(buf, "Moved")) do
+    if mark[3] == 0 then left[#left + 1] = mark[2] end
+    if mark[3] == api.nvim_win_get_width(gap) + 1 then right[#right + 1] = mark[2] end
+  end
+  eq(left, { 1, 2, 3 })
+  eq(right, { 12, 13, 14 })
+  api.nvim_buf_set_lines(after_buf, 9, -1, false, { "not moved", "another line", "a third line" })
+  api.nvim_exec_autocmds("TextChanged", { buffer = after_buf })
+  wait_for(function() return #marks(buf, "Moved") == 0 end)
+  close()
+  vim.cmd("tabclose!")
+  ribbons.setup({ compact = true })
+end
+
+do
   local before, after = pair({ "before" }, { "after" })
   vim.cmd("rightbelow vnew")
   api.nvim_win_set_width(0, 85)
@@ -323,6 +366,7 @@ end
 do
   vim.cmd.colorscheme("habamax")
   eq(api.nvim_get_hl(0, { name = "DiffRibbonsAdd" }).link, "DiffAdd")
+  eq(api.nvim_get_hl(0, { name = "DiffRibbonsMoved" }).link, "DiffText")
   local group = api.nvim_create_augroup("TestRibbonColors", { clear = true })
   api.nvim_create_autocmd("ColorScheme", {
     group = group, callback = function() api.nvim_set_hl(0, "DiffRibbonsAdd", { bg = "#12ab34" }) end,
@@ -362,6 +406,25 @@ do
   vim.cmd("tabclose!")
   api.nvim_del_augroup_by_id(group)
   kitty.cell_size, kitty.send = cell_size, send
+end
+
+do
+  local kitty = require("diff_ribbons.kitty")
+  local cell_size, send = kitty.cell_size, kitty.send
+  local raw
+  kitty.cell_size = function() return 5, 9 end
+  kitty.send = function(_, image)
+    raw = image
+    return true
+  end
+  api.nvim_set_hl(0, "DiffRibbonsMoved", { fg = 0xf112a7 })
+  local before, after = moved_pair()
+  local close = assert(ribbons.attach(before, after))
+  wait_for(function() return raw and raw:find(string.char(0xf1, 0x12, 0xa7, 255), 1, true) end)
+  close()
+  vim.cmd("tabclose!")
+  kitty.cell_size, kitty.send = cell_size, send
+  api.nvim_set_hl(0, "DiffRibbonsMoved", { link = "DiffText" })
 end
 
 print("diff-ribbons: all tests passed")

@@ -7,6 +7,11 @@ Linux. Elsewhere it uses character ribbons with native alignment and filler.
 The gutter supports transparent colorschemes. Diff highlighting, navigation
 and editing remain native.
 
+Moved blocks get a separate ribbon between the old and new locations.
+Detection looks for matching text in different diff hunks, ignoring leading
+and trailing whitespace. It requires a unique match of at least three
+nonblank lines and leaves ambiguous repeats alone.
+
                                                   *diff-ribbons-setup*
 >lua
   require("diff_ribbons").setup({ width = 9, compact = true, kitty = true })
@@ -48,10 +53,13 @@ The block and ribbon highlights link to the current colorscheme by default:
   DiffRibbonsAdd            DiffAdd
   DiffRibbonsChange         DiffChange
   DiffRibbonsDelete         DiffDelete
+  DiffRibbonsMoved          DiffText
   DiffRibbonsGutter         Normal
 
 Set the background of any of these groups in your colorscheme, or set it
 after loading the colorscheme (for example, with |nvim_set_hl()|).
+DiffRibbonsMoved also uses the foreground if no background is set.
+Moved code keeps its native add/delete highlighting.
 
 Native diff remains available for buffers over 25,000 lines or 2 MiB, but
 no ribbons are computed for those buffers. External diff and diff anchors
