@@ -308,7 +308,6 @@ local function raster(changes, cells, height, compact_view)
 end
 
 local lower = { "▁", "▂", "▃", "▄", "▅", "▆", "▇" }
-local upper = { "▔", "🮂", "🮃", "▀", "🮄", "🮅", "🮆" }
 local function glyph(group, start, stop, diagonal, unicode)
   local style = palette[group]
   local ink = group .. "Ink"
@@ -320,14 +319,14 @@ local function glyph(group, start, stop, diagonal, unicode)
     local center = start + stop
     if center >= 7 and center <= 9 then
       local thickness = stop - start
-      return (thickness <= 2 and "━" or thickness <= 5 and "🬋" or "█"), ink
+      return (thickness <= 2 and "━" or thickness <= 5 and "▄" or "█"), ink
     end
     if center < 7 then start, stop = 0, stop - start
     else start, stop = 8 - (stop - start), 8 end
   end
   if stop == 8 then return lower[8 - start] or "█", ink end
   if style.cut then return lower[8 - stop], group .. "Cut" end
-  return upper[stop], ink
+  return (stop <= 2 and "▔" or stop <= 5 and "▀" or "█"), ink
 end
 
 local function paint(s, grid, cells, height)

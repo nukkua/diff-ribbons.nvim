@@ -143,9 +143,17 @@ do
   local close = assert(ribbons.attach(before, after))
   local _, buf = gutter()
   wait_for(function() return #marks(buf, "Add") > 0 end)
-  assert(vim.iter(marks(buf, "Add")):any(function(m)
-    return m[4].virt_text and m[4].virt_text[1][1] == "🬋"
-  end), "single-line taper jumped from a hairline to a full cell")
+  local partial = false
+  for _, mark in ipairs(marks(buf, "Add")) do
+    local text = mark[4].virt_text
+    if text then
+      local char = text[1][1]
+      local cp = vim.fn.char2nr(char)
+      assert((cp >= 0x2500 and cp <= 0x259f), "taper requires a nonstandard terminal glyph: " .. char)
+      if char == "▄" then partial = true end
+    end
+  end
+  assert(partial, "single-line taper jumped from a hairline to a full cell")
   eq(api.nvim_get_hl(0, { name = "DiffRibbonsGutter", link = false }).bg, nil)
   close()
   api.nvim_set_hl(0, "DiffRibbonsAdd", { link = "DiffAdd" })
