@@ -7,6 +7,7 @@ local compact = true
 local use_kitty = true
 local compact_owner
 local ns = api.nvim_create_namespace("diff_ribbons")
+local image_ns = api.nvim_create_namespace("diff_ribbons_images")
 local groups = {
   DiffRibbonsAdd = "DiffAdd",
   DiffRibbonsChange = "DiffChange",
@@ -31,7 +32,7 @@ local function colors()
         fill = ink ~= nil or ctermink ~= nil,
         cut = (bg ~= nil and ink ~= nil) or (ctermbg ~= nil and ctermink ~= nil),
       }
-      pixel_palette[name] = ink and bg and kitty.colors(ink, bg) or nil
+      pixel_palette[name] = ink and kitty.colors(ink, bg) or nil
       api.nvim_set_hl(0, name .. "Ink", { fg = ink or h.fg, ctermfg = ctermink or h.ctermfg })
       api.nvim_set_hl(0, name .. "Cut", { fg = bg, bg = ink, ctermfg = ctermbg, ctermbg = ctermink })
     end
@@ -307,6 +308,7 @@ local function raster(changes, cells, height, compact_view)
 end
 
 local lower = { "▁", "▂", "▃", "▄", "▅", "▆", "▇" }
+local upper = { "▔", "🮂", "🮃", "▀", "🮄", "🮅", "🮆" }
 local function glyph(group, start, stop, diagonal, unicode)
   local style = palette[group]
   local ink = group .. "Ink"
@@ -316,28 +318,34 @@ local function glyph(group, start, stop, diagonal, unicode)
   -- Interior strokes need a solid glyph to meet the next column without gaps.
   if start > 0 and stop < 8 then
     local center = start + stop
-    if center >= 7 and center <= 9 then return "━", ink end
+    if center >= 7 and center <= 9 then
+      local thickness = stop - start
+      return (thickness <= 2 and "━" or thickness <= 5 and "🬋" or "█"), ink
+    end
     if center < 7 then start, stop = 0, stop - start
     else start, stop = 8 - (stop - start), 8 end
   end
   if stop == 8 then return lower[8 - start] or "█", ink end
   if style.cut then return lower[8 - stop], group .. "Cut" end
-  return stop <= 2 and "▔" or "▀", ink
+  return upper[stop], ink
 end
 
 local function paint(s, grid, cells, height)
   local unicode = vim.fn.strdisplaywidth("▁━") == 2 and (not s.compact or vim.fn.strdisplaywidth("▞") == 1)
-  if s.cells == cells and s.height == height and s.palette == palette_version and s.unicode == unicode
+  local padding = s.padding or 0
+  if s.cells == cells and s.height == height and s.painted_padding == padding
+    and s.palette == palette_version and s.unicode == unicode
     and vim.deep_equal(s.grid, grid) then return end
-  if s.cells ~= cells or s.height ~= height then
+  if s.cells ~= cells or s.height ~= height or s.painted_padding ~= padding then
     vim.bo[s.buf].modifiable = true
     local lines = {}
     local line = string.rep(" ", cells)
-    for i = 1, height do lines[i] = line end
+    for i = 1, height + padding do lines[i] = line end
     api.nvim_buf_set_lines(s.buf, 0, -1, false, lines)
     vim.bo[s.buf].modifiable = false
   end
   s.cells, s.height, s.grid = cells, height, grid
+  s.painted_padding = padding
   s.palette, s.unicode = palette_version, unicode
   api.nvim_buf_clear_namespace(s.buf, ns, 0, -1)
   for y, row in pairs(grid) do
@@ -345,26 +353,29 @@ local function paint(s, grid, cells, height)
       local group, start, stop, diagonal = unpack(cell)
       local char, hl = glyph(group, start, stop, diagonal, unicode)
       if char then
-        api.nvim_buf_set_extmark(s.buf, ns, y - 1, x - 1, {
+        api.nvim_buf_set_extmark(s.buf, ns, y - 1 + padding, x - 1, {
           virt_text = { { char, hl } }, virt_text_pos = "overlay", hl_mode = "replace",
         })
       elseif start < stop then
-        api.nvim_buf_set_extmark(s.buf, ns, y - 1, x - 1, { end_col = x, hl_group = group })
+        api.nvim_buf_set_extmark(s.buf, ns, y - 1 + padding, x - 1, { end_col = x, hl_group = group })
       end
     end
   end
 end
 
-local gutter_hl = "Normal:DiffRibbonsGutter,NormalNC:DiffRibbonsGutter,EndOfBuffer:DiffRibbonsGutter"
+local gutter_hl = table.concat(vim.tbl_map(function(name) return name .. ":DiffRibbonsGutter" end,
+  { "Normal", "NormalNC", "NormalFloat", "EndOfBuffer", "WinBar", "WinBarNC", "StatusLine", "StatusLineNC" }), ",")
 
 local function surface(s, cells, height)
-  local row, col = text_top(s.win), api.nvim_win_get_position(s.win)[2]
-  if not s.compact then return cells, row end
+  local top, col = unpack(api.nvim_win_get_position(s.win))
+  local row = text_top(s.win)
+  s.padding = 0
   if col == 0 or col + cells >= vim.o.columns then
     if s.overlay and api.nvim_win_is_valid(s.overlay) then api.nvim_win_close(s.overlay, true) end
     return cells, row
   end
-  local config = { relative = "editor", row = row, col = col - 1, width = cells + 2, height = height }
+  s.padding = row - top
+  local config = { relative = "editor", row = top, col = col - 1, width = cells + 2, height = height + s.padding }
   if s.overlay and api.nvim_win_is_valid(s.overlay) then
     if not vim.deep_equal(s.overlay_config, config) then api.nvim_win_set_config(s.overlay, config) end
   else
@@ -380,31 +391,60 @@ local function surface(s, cells, height)
   return cells + 2, row
 end
 
+local function clear_pixels(s)
+  kitty.clear(s)
+  if s.placeholders and api.nvim_buf_is_valid(s.buf) then
+    api.nvim_buf_clear_namespace(s.buf, image_ns, 0, -1)
+  end
+  s.placeholders = nil
+end
+
+local function place_pixels(s, first, rows, cells)
+  local hl = "DiffRibbonsImage" .. s.win
+  api.nvim_set_hl(0, hl, { fg = s.virtual_id })
+  api.nvim_buf_clear_namespace(s.buf, image_ns, 0, -1)
+  for i = 1, rows do
+    api.nvim_buf_set_extmark(s.buf, image_ns, s.padding + first + i - 1, 0, {
+      virt_text = { { kitty.placeholder(i, cells), hl } }, virt_text_pos = "overlay", hl_mode = "replace",
+    })
+  end
+  s.placeholders = true
+end
+
 local function paint_pixels(s, changes, cells, origin, height)
-  if not s.kitty or not s.overlay or not api.nvim_win_is_valid(s.overlay) or vim.fn.pumvisible() == 1 then return end
+  local target = s.target
+  if not target or not s.overlay or not api.nvim_win_is_valid(s.overlay) or vim.fn.pumvisible() == 1 then return end
   for _, win in ipairs(api.nvim_tabpage_list_wins(s.tab)) do
     if win ~= s.overlay and api.nvim_win_get_config(win).relative ~= "" then return end
   end
-  local cw, ch = kitty.cell_size()
+  local cw, ch = target.cw, target.ch
+  if not target.tmux then cw, ch = kitty.cell_size() end
   if not cw then return end
   local row, rows = kitty.bounds(changes, height)
   if rows <= 0 then
     paint(s, {}, cells, height)
-    kitty.clear(s)
+    clear_pixels(s)
     return true
   end
-  local left = api.nvim_win_get_position(s.left)[2] + vim.fn.getwininfo(s.left)[1].textoff
-  local right = api.nvim_win_get_position(s.right)[2] + api.nvim_win_get_width(s.right)
   local gap = s.overlay_config.col
+  local left, right = gap, gap + cells
+  if target.tmux then
+    local sample = kitty.placeholder(rows, cells)
+    if not sample or vim.fn.strdisplaywidth(sample) ~= cells then return end
+  else
+    left = api.nvim_win_get_position(s.left)[2] + vim.fn.getwininfo(s.left)[1].textoff
+    right = api.nvim_win_get_position(s.right)[2] + api.nvim_win_get_width(s.right)
+  end
   local width_px, height_px = (right - left) * cw, rows * ch
   if left > gap or gap + cells > right or width_px * height_px > 8 * 1024 * 1024 then return end
-  local key = { changes, cw, ch, left, right, gap, cells, origin, height, palette_version }
+  local key = { changes, cw, ch, left, right, gap, cells, origin, height, palette_version, target.tmux }
   if vim.deep_equal(s.image_key, key) then return true end
   local raw = kitty.bitmap(changes, cells * cw, height_px, (gap - left) * cw,
     (right - gap - cells) * cw, ch, pixel_palette, row)
   if not raw then return end
   paint(s, {}, cells, height)
-  if kitty.send(s, raw, origin + row, left, width_px, height_px) then
+  if kitty.send(s, raw, origin + row, left, width_px, height_px, target) then
+    if target.tmux then place_pixels(s, row, rows, cells) end
     s.image_key = key
     return true
   end
@@ -417,7 +457,7 @@ local function redraw(s)
   if cells < 3 or not vim.wo[s.before].diff or not vim.wo[s.after].diff then
     restore_alignment(s)
     margin(s, false)
-    kitty.clear(s)
+    clear_pixels(s)
     if s.overlay and api.nvim_win_is_valid(s.overlay) then api.nvim_win_close(s.overlay, true) end
     return paint(s, {}, cells, height)
   end
@@ -448,7 +488,7 @@ local function redraw(s)
   local left, right = viewport(s.left, origin), viewport(s.right, origin)
   local changes = bands(s.hunks, left, right)
   if not paint_pixels(s, changes, cells, origin, height) then
-    kitty.clear(s)
+    clear_pixels(s)
     paint(s, raster(changes, cells, height, s.compact), cells, height)
   end
 end
@@ -483,7 +523,7 @@ local function detach(s)
   s.closed = true
   active[s.before] = nil
   api.nvim_del_augroup_by_id(s.group)
-  kitty.clear(s)
+  clear_pixels(s)
   restore_alignment(s)
   margin(s, false)
   s.restore_before()
@@ -505,14 +545,14 @@ function M.attach(before, after)
   if p[2] > q[2] then left, right, p, q, reversed = after, before, q, p, true end
   local lw, rw = api.nvim_win_get_width(left), api.nvim_win_get_width(right)
   if p[1] ~= q[1] or p[2] + lw + 1 ~= q[2] or lw + rw < width + 49 then return end
-  local pixel = compact and use_kitty and kitty.cell_size() ~= nil
+  local target = compact and use_kitty and kitty.target() or nil
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
   vim.bo[buf].undolevels = -1
   local ok, win = pcall(api.nvim_open_win, buf, false, { split = "right", win = left, width = width, noautocmd = true })
   if not ok then api.nvim_buf_delete(buf, { force = true }); return end
   local s = { before = before, after = after, left = left, right = right, reversed = reversed,
-    compact = compact and (pixel or not use_kitty), kitty = pixel,
+    compact = compact and (target ~= nil or not use_kitty), target = target,
     tab = tab, win = win, buf = buf, group = api.nvim_create_augroup("DiffRibbons" .. win, { clear = true }) }
   active[before] = s
   s.close = function() detach(s) end
@@ -548,11 +588,21 @@ function M.attach(before, after)
     group = s.group, callback = function() s.image_key = nil; refresh() end,
   })
   api.nvim_create_autocmd("TabLeave", {
-    group = s.group, callback = function() kitty.clear(s); restore_alignment(s) end,
+    group = s.group, callback = function() clear_pixels(s); restore_alignment(s) end,
   })
   api.nvim_create_autocmd({ "VimSuspend", "VimLeavePre", "CmdlineEnter" }, {
-    group = s.group, callback = function() kitty.clear(s) end,
+    group = s.group, callback = function() clear_pixels(s) end,
   })
+  if vim.env.TMUX and compact and use_kitty then
+    api.nvim_create_autocmd({ "FocusGained", "VimResized", "VimResume" }, {
+      group = s.group, callback = function()
+        clear_pixels(s)
+        s.target = kitty.target()
+        s.compact = s.target ~= nil
+        refresh()
+      end,
+    })
+  end
   api.nvim_create_autocmd("OptionSet", {
     group = s.group, pattern = { "diff", "diffopt", "diffexpr", "termguicolors" }, callback = refresh,
   })
