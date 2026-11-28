@@ -209,9 +209,18 @@ do
   eq(api.nvim_get_namespaces().diff_ribbons_actions, nil) -- actions draw no clickable labels
   eq(placement[1][3], 0)
   eq(placement[1][4].virt_text[1][1], kitty.placeholder(1, cells))
+  local edge_ns = api.nvim_get_namespaces().diff_ribbons_edges
+  local function edges(b)
+    return vim.tbl_map(function(m) return { m[2], m[4].line_hl_group } end,
+      api.nvim_buf_get_extmarks(b, edge_ns, 0, -1, { details = true }))
+  end
+  -- Placeholders stay in the gutter, so the panes carry the ribbon's edges.
+  eq(edges(after_buf), { { 0, "DiffRibbonsAddEdge" }, { 1, "DiffRibbonsAddEdge" } })
+  eq(edges(api.nvim_win_get_buf(before)), {})
   api.nvim_buf_set_lines(after_buf, 0, -1, false, { "same", "end" })
   api.nvim_exec_autocmds("TextChanged", { buffer = after_buf })
   wait_for(function() return #api.nvim_buf_get_extmarks(buf, image_ns, 0, -1, {}) == 0 end)
+  eq(edges(after_buf), {})
   close()
   kitty.target, kitty.send = target, send
   vim.cmd("tabclose!")
