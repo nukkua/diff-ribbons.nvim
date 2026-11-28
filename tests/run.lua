@@ -90,6 +90,7 @@ do
   eq(kitty.tmux_wrap("\27_Gtest;\27\\"), "\27Ptmux;\27\27_Gtest;\27\27\\\27\\")
   local marker = vim.fn.nr2char(0x10eeee)
   eq(kitty.placeholder(2, 3), marker .. vim.fn.nr2char(0x30d) .. marker:rep(2))
+  eq(kitty.placeholder(2, 2, 3), marker .. vim.fn.nr2char(0x30d) .. vim.fn.nr2char(0x30e) .. marker)
   eq(kitty.placeholder(999, 3), nil)
   eq(vim.fn.strdisplaywidth(kitty.placeholder(2, 3)), 3)
   eq(kitty.colors(0, nil), { 0, 0, 0, 102, 102, 102 })
@@ -197,14 +198,22 @@ do
   end
   local before, after, _, after_buf = pair({ "same", "end" }, { "same", "", "end" })
   vim.wo[before].winbar, vim.wo[after].winbar = "HEAD", "local"
-  local close = assert(ribbons.attach(before, after))
+  local close = assert(ribbons.attach(before, after, { actions = { apply = function() end, revert = function() end } }))
   local gap, buf = gutter()
   wait_for(function() return uploaded ~= nil end)
   local placement = api.nvim_buf_get_extmarks(buf, image_ns, 0, -1, { details = true })
   local cells = api.nvim_win_get_width(gap) + 2
-  eq({ uploaded[2], uploaded[3], uploaded[4] }, { api.nvim_win_get_position(gap)[2] - 1, cells * 10, #placement * 20 })
+  eq({ uploaded[2], uploaded[3], uploaded[4] }, { api.nvim_win_get_position(gap)[2] - 1, cells * 10, (#placement - 1) * 20 })
   eq(placement[1][2], uploaded[1] - api.nvim_win_get_position(gap)[1])
-  eq(placement[1][4].virt_text[1][1], kitty.placeholder(1, cells))
+  local chip = api.nvim_buf_get_extmarks(buf, api.nvim_get_namespaces().diff_ribbons_actions, 0, -1, { details = true })[1]
+  local segments = vim.tbl_filter(function(mark) return mark[2] == chip[2] end, placement)
+  local col, end_col = chip[3], chip[3] + 3
+  local image_row = chip[2] - placement[1][2] + 1
+  eq(chip[4].virt_text[1][1], "< >")
+  eq(#segments, 2)
+  eq({ segments[1][3], segments[2][3] }, { 0, end_col })
+  eq(segments[1][4].virt_text[1][1], kitty.placeholder(image_row, col))
+  eq(segments[2][4].virt_text[1][1], kitty.placeholder(image_row, cells - end_col, end_col + 1))
   api.nvim_buf_set_lines(after_buf, 0, -1, false, { "same", "end" })
   api.nvim_exec_autocmds("TextChanged", { buffer = after_buf })
   wait_for(function() return #api.nvim_buf_get_extmarks(buf, image_ns, 0, -1, {}) == 0 end)
@@ -212,6 +221,88 @@ do
   kitty.target, kitty.send = target, send
   vim.cmd("tabclose!")
   wait_for(filler)
+end
+
+do
+  local before, after, base, result = pair({ "one", "old", "tail" }, { "one", "new", "tail" })
+  local action_ns = api.nvim_get_namespaces().diff_ribbons_actions
+  local clicked
+  local close = assert(ribbons.attach(after, before, { actions = { apply = function(hunk) clicked = hunk end } }))
+  eq(vim.fn.maparg("<LeftMouse>", "n"), "<Plug>(DiffRibbonsClick)")
+  local _, buf = gutter()
+  wait_for(function() return #api.nvim_buf_get_extmarks(buf, action_ns, 0, -1, {}) == 1 end)
+  api.nvim_set_current_win(after)
+  api.nvim_win_set_cursor(after, { 2, 0 })
+  vim.cmd.DiffRibbonsApply()
+  eq(clicked, { before = { buf = result, start = 1, count = 1 }, after = { buf = base, start = 1, count = 1 } })
+  local local_buf = api.nvim_create_buf(false, true)
+  api.nvim_buf_set_lines(local_buf, 0, -1, true, { "unrelated", "one", "old", "tail" })
+  assert(ribbons.copy_hunk(clicked, local_buf, true))
+  eq(api.nvim_buf_get_lines(local_buf, 0, -1, true), { "unrelated", "one", "new", "tail" })
+  eq(ribbons.copy_hunk(clicked, local_buf, true), nil)
+  assert(ribbons.copy_hunk(clicked, local_buf, false))
+  eq(api.nvim_buf_get_lines(local_buf, 0, -1, true), { "unrelated", "one", "old", "tail" })
+  api.nvim_buf_delete(local_buf, { force = true })
+  close()
+  eq(vim.fn.maparg("<LeftMouse>", "n"), "")
+  vim.cmd("tabclose!")
+end
+
+do
+  for _, case in ipairs({
+    { { "anchor" }, { "add", "anchor" }, 0, 0, 0, 1, { "add", "anchor", "local" } },
+    { { "anchor", "remove" }, { "anchor" }, 1, 1, 1, 0, { "local", "anchor" } },
+  }) do
+    local before, after, base, result = pair(case[1], case[2])
+    local called
+    local close = assert(ribbons.attach(before, after, { actions = {
+      apply = function(hunk) called = hunk end,
+    } }))
+    local _, buf = gutter()
+    local action_ns = api.nvim_get_namespaces().diff_ribbons_actions
+    wait_for(function() return #api.nvim_buf_get_extmarks(buf, action_ns, 0, -1, {}) == 1 end)
+    api.nvim_set_current_win(case[4] == 0 and before or after)
+    api.nvim_win_set_cursor(0, { 1, 0 })
+    vim.cmd.DiffRibbonsApply()
+    eq(called, {
+      before = { buf = base, start = case[3], count = case[4] },
+      after = { buf = result, start = case[5], count = case[6] },
+    })
+    local target = api.nvim_create_buf(false, true)
+    local local_lines = case[4] == 0 and { "anchor", "local" } or { "local", "anchor", "remove" }
+    api.nvim_buf_set_lines(target, 0, -1, true, local_lines)
+    assert(ribbons.copy_hunk(called, target))
+    eq(api.nvim_buf_get_lines(target, 0, -1, true), case[7])
+    assert(ribbons.copy_hunk(called, target, true))
+    eq(api.nvim_buf_get_lines(target, 0, -1, true), local_lines)
+    api.nvim_buf_delete(target, { force = true })
+    close()
+    assert(not api.nvim_buf_is_valid(buf), "action gutter buffer survived close")
+    vim.cmd("tabclose!")
+  end
+end
+
+do
+  local before = api.nvim_create_buf(false, true)
+  local after = api.nvim_create_buf(false, true)
+  local target = api.nvim_create_buf(false, true)
+  api.nvim_buf_set_lines(after, 0, -1, true, { "first" })
+  local hunk = {
+    before = { buf = before, start = 0, count = 0 },
+    after = { buf = after, start = 0, count = 1 },
+  }
+  assert(ribbons.copy_hunk(hunk, target))
+  eq(api.nvim_buf_get_lines(target, 0, -1, true), { "first" })
+  assert(ribbons.copy_hunk(hunk, target, true))
+  eq(api.nvim_buf_get_lines(target, 0, -1, true), { "" })
+  local path = vim.fn.tempname()
+  vim.fn.writefile({ "already on disk" }, path)
+  local unloaded = vim.fn.bufadd(path)
+  eq(api.nvim_buf_is_loaded(unloaded), false)
+  eq({ ribbons.copy_hunk(hunk, unloaded) }, { nil, "Target buffer is not loaded" })
+  eq(api.nvim_buf_is_loaded(unloaded), false)
+  vim.fn.delete(path)
+  for _, buf in ipairs({ before, after, target, unloaded }) do api.nvim_buf_delete(buf, { force = true }) end
 end
 
 ribbons.setup({ kitty = false })
@@ -335,9 +426,16 @@ end
 do
   ribbons.setup({ compact = false })
   local before, after, _, after_buf = moved_pair()
-  local close = assert(ribbons.attach(after, before))
+  local called
+  local close = assert(ribbons.attach(after, before, { actions = { revert = function(hunk) called = hunk end } }))
   local gap, buf = gutter()
   wait_for(function() return #marks(buf, "Moved") > 0 end)
+  eq(#api.nvim_buf_get_extmarks(buf, api.nvim_get_namespaces().diff_ribbons_actions, 0, -1, {}), 2)
+  api.nvim_set_current_win(after)
+  api.nvim_win_set_cursor(0, { 10, 0 })
+  vim.cmd.DiffRibbonsRevert()
+  eq(called.before, { buf = after_buf, start = 9, count = 3 })
+  eq(called.after.count, 0, "a moved connector must not become an actionable hunk")
   assert(filler(), "aligned move ribbons removed filler")
   local left, right = {}, {}
   for _, mark in ipairs(marks(buf, "Moved")) do

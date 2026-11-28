@@ -30,6 +30,29 @@ turning on native diff mode in two adjacent, side-by-side splits. It returns a
 function to close the gutter, or `nil` if it cannot open a gutter.
 Closing either pane also closes the gutter.
 
+### Hunk actions
+
+When an integration supplies actions, click `>` to apply or `<` to revert
+the ribbon's hunk. With the cursor on a changed line, use `:DiffRibbonsApply`
+or `:DiffRibbonsRevert` without the mouse. The integration decides where the
+change goes; the renderer itself does not write or stage anything. A move
+connector is visual only: its source and destination remain separate hunks.
+If you already map `<LeftMouse>`, keep your mapping and use the keyboard
+commands, or map your click to `<Plug>(DiffRibbonsClick)` explicitly.
+
+```lua
+require("diff_ribbons").attach(before_win, after_win, {
+  actions = { apply = on_apply, revert = on_revert },
+})
+```
+
+Both callbacks receive `{ before = { buf, start, count }, after = { buf, start, count } }`
+with named fields. `start` is a zero-based line index; `count = 0` is an
+insertion point. `copy_hunk(hunk, target_buf, reverse)` makes an undoable edit
+and returns `nil, reason` if the range overlaps existing target changes.
+
+### Renderer settings
+
 ```lua
 require("diff_ribbons").setup({ width = 9, compact = true, kitty = true })
 ```
@@ -67,6 +90,7 @@ The code blocks and their ribbons share backgrounds from your colorscheme:
 | `DiffRibbonsDelete` | `DiffDelete` |
 | `DiffRibbonsMoved` | `DiffText` |
 | `DiffRibbonsGutter` | `Normal` |
+| `DiffRibbonsAction` | `PmenuSel` |
 
 A moved ribbon uses its highlight's background, or its foreground if no
 background is set. Its code keeps the native add/delete highlights.
