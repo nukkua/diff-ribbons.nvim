@@ -211,6 +211,7 @@ do
   local col, end_col = chip[3], chip[3] + 3
   local image_row = chip[2] - placement[1][2] + 1
   eq(chip[4].virt_text[1][1], "< >")
+  eq(chip[2], 3) -- winbar row + the added line: the button sits under the ribbon, not on it
   eq(#segments, 2)
   eq({ segments[1][3], segments[2][3] }, { 0, end_col })
   eq(segments[1][4].virt_text[1][1], kitty.placeholder(image_row, col))

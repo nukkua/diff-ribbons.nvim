@@ -418,7 +418,10 @@ local function buttons(changes, cells, height, actions)
     local top, bottom = ribbon_at(change[1], change[2], change[3], change[4], 0.5)
     local first, last = math.max(0, math.floor(top)), math.min(height - 1, math.ceil(bottom) - 1)
     if first <= last then
-      local row = math.max(first, math.min(last, math.floor((top + bottom) / 2)))
+      -- Button cells cannot show the pixel ribbon, so sit beside the ribbon instead of punching a hole in it.
+      local below, above = math.ceil(math.max(change[2], change[4])), math.floor(math.min(change[1], change[3])) - 1
+      local row = below < height and below or above >= 0 and above
+        or math.max(first, math.min(last, math.floor((top + bottom) / 2)))
       if not out[row] then out[row] = { col = col, label = label, hunk = change.hunk } end
     end
   end
