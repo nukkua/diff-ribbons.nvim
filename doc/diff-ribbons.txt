@@ -65,6 +65,18 @@ denotes an insertion point. copy_hunk(hunk, target_buf, reverse) makes an
 undoable buffer edit or returns nil and a reason if the target overlaps
 the hunk.
 
+                                           *diff-ribbons-decorations*
+Pass { decorate = callback } as the third argument to attach(). The
+callback receives the same ranges as an action, for visible non-move
+hunks only. Return { faded = true } for a thin connector, or nil for the
+default. Code highlights are unchanged. Call refresh() on the module
+after decoration data changes.
+
+get_hunks(before_lines, after_lines[, diffopt]) returns the same ranges
+without buf fields. It defaults to the current 'diffopt'; capture that
+option while the review is active because compact mode can remove
+"linematch". Inputs over the size limit return an empty list.
+
                                              *diff-ribbons-highlights*
 The block and ribbon highlights link to the current colorscheme by default:
 
@@ -72,12 +84,13 @@ The block and ribbon highlights link to the current colorscheme by default:
   DiffRibbonsChange         DiffChange
   DiffRibbonsDelete         DiffDelete
   DiffRibbonsMoved          DiffText
+  DiffRibbonsFaded          Comment
   DiffRibbonsGutter         Normal
 
 Set the background of any of these groups in your colorscheme, or set it
 after loading the colorscheme (for example, with |nvim_set_hl()|).
-DiffRibbonsMoved also uses the foreground if no background is set.
-Moved code keeps its native add/delete highlighting.
+DiffRibbonsMoved and DiffRibbonsFaded also use the foreground if no
+background is set. Their code keeps its native diff highlighting.
 
 Native diff remains available for buffers over 25,000 lines or 2 MiB, but
 no ribbons are computed for those buffers. External diff and diff anchors

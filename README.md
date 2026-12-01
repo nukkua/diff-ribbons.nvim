@@ -49,6 +49,19 @@ with named fields. `start` is a zero-based line index; `count = 0` is an
 insertion point. `copy_hunk(hunk, target_buf, reverse)` makes an undoable edit
 and returns `nil, reason` if the range overlaps existing target changes.
 
+### Hunk decorations
+
+Pass `{ decorate = function(hunk) ... end }` to `attach`. For visible
+ordinary hunks (not move connectors), the callback receives the same
+ranges as an action and can return `{ faded = true }` to draw a thin
+connector without changing the code highlights. Call `refresh()` on the
+module after the decoration data changes.
+
+`get_hunks(before_lines, after_lines[, diffopt])` returns the same hunk
+ranges without the `buf` fields. It uses the current `vim.o.diffopt` by
+default; capture it while the review is active because compact mode can
+temporarily remove `linematch`. Over-limit inputs return an empty list.
+
 ### Renderer settings
 
 ```lua
@@ -90,10 +103,11 @@ The code blocks and their ribbons share backgrounds from your colorscheme:
 | `DiffRibbonsChange` | `DiffChange` |
 | `DiffRibbonsDelete` | `DiffDelete` |
 | `DiffRibbonsMoved` | `DiffText` |
+| `DiffRibbonsFaded` | `Comment` |
 | `DiffRibbonsGutter` | `Normal` |
 
-A moved ribbon uses its highlight's background, or its foreground if no
-background is set. Its code keeps the native add/delete highlights.
+A moved or faded ribbon uses its highlight's background, or its foreground
+if no background is set. Their code keeps the native diff highlights.
 
 A colorscheme can define these groups directly. Otherwise, to override one,
 set it after loading your colorscheme (or in your own `ColorScheme` handler):

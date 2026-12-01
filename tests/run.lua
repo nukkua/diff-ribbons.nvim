@@ -118,6 +118,15 @@ do
     end
   end
   assert(antialias, "sloping edges lack pixel coverage")
+  local thin = kitty.bitmap({ { 2.5, 2.5, 4, 4, group = "faded" } }, 20, height, 3, 5, ch, { faded = color })
+  local function ink_count(image)
+    local count = 0
+    for i = 4, #image, 4 do
+      if image:byte(i) > 0 then count = count + 1 end
+    end
+    return count
+  end
+  assert(ink_count(thin) > 0 and ink_count(thin) < ink_count(raw) / 4, "faded pixel band is not a hairline")
 
   local spans = {
     { 3, 6, 5, 7, group = "change" },
@@ -297,6 +306,31 @@ end
 ribbons.setup({ kitty = false })
 
 do
+  eq(ribbons.get_hunks({ "" }, { "new" }, ""), {
+    { before = { start = 0, count = 0 }, after = { start = 0, count = 1 } },
+  })
+  eq(ribbons.get_hunks({ "A" }, { "a" }, "icase"), {})
+  local old, new = { "old", "old", "same", "last" }, { "new", "new", "same", "different" }
+  local before, after, old_buf, new_buf = pair(old, new)
+  local faded
+  local close = assert(ribbons.attach(before, after, { decorate = function(h)
+    eq({ h.before.buf, h.after.buf }, { old_buf, new_buf })
+    if h.before.start == 0 then return { faded = faded } end
+  end }))
+  local _, buf = gutter()
+  wait_for(function() return #marks(buf, "Change") > 0 end)
+  faded = true
+  ribbons.refresh()
+  wait_for(function() return #marks(buf, "Faded") > 0 end)
+  assert(#marks(buf, "Change") > 0, "undecorated hunk disappeared")
+  faded = false
+  ribbons.refresh()
+  wait_for(function() return #marks(buf, "Faded") == 0 end)
+  close()
+  vim.cmd("tabclose!")
+end
+
+do
   local before, after = pair({ "start", "one", "two", "three", "four", "five", "end" }, { "start", "end" })
   vim.wo[before].number, vim.wo[after].number = true, true
   vim.wo[after].signcolumn, vim.wo[after].foldcolumn, vim.wo[after].statuscolumn = "yes", "1", "%l"
@@ -453,6 +487,7 @@ do
   vim.cmd.colorscheme("habamax")
   eq(api.nvim_get_hl(0, { name = "DiffRibbonsAdd" }).link, "DiffAdd")
   eq(api.nvim_get_hl(0, { name = "DiffRibbonsMoved" }).link, "DiffText")
+  eq(api.nvim_get_hl(0, { name = "DiffRibbonsFaded" }).link, "Comment")
   local group = api.nvim_create_augroup("TestRibbonColors", { clear = true })
   api.nvim_create_autocmd("ColorScheme", {
     group = group, callback = function() api.nvim_set_hl(0, "DiffRibbonsAdd", { bg = "#12ab34" }) end,
@@ -492,6 +527,54 @@ do
   vim.cmd("tabclose!")
   api.nvim_del_augroup_by_id(group)
   kitty.cell_size, kitty.send = cell_size, send
+end
+
+do
+  local kitty = require("diff_ribbons.kitty")
+  local cell_size, send, columns = kitty.cell_size, kitty.send, vim.o.columns
+  local saved_change = api.nvim_get_hl(0, { name = "DiffRibbonsChange" })
+  local saved_faded = api.nvim_get_hl(0, { name = "DiffRibbonsFaded" })
+  local cw, ch = 11, 23
+  local upload
+  kitty.cell_size = function() return cw, ch end
+  kitty.send = function(_, raw, _, col, width, height)
+    upload = { raw = raw, col = col, width = width, height = height }
+    return true
+  end
+  vim.o.columns = 174
+  api.nvim_set_hl(0, "DiffRibbonsChange", { bg = 0x5f87af })
+  api.nvim_set_hl(0, "DiffRibbonsFaded", { fg = 0x0000ff })
+  local before, after = pair(
+    { "same", "legacy a", "legacy b", "legacy c", "middle", "same", "legacy x", "legacy y", "legacy z", "end" },
+    { "same", "strict a", "strict b", "strict c", "middle", "same", "verbose x", "verbose y", "verbose z", "end" })
+  local faded = false
+  local close = assert(ribbons.attach(before, after, { decorate = function(h)
+    if faded and h.after.start == 6 then return { faded = true } end
+  end }))
+  local gap = gutter()
+  local function coverage()
+    local start = (api.nvim_win_get_position(gap)[2] - 1 - upload.col) * cw
+    local stop = start + (api.nvim_win_get_width(gap) + 2) * cw
+    local solid, thin = 0, 0
+    for y = 0, upload.height - 1 do
+      local at = (y * upload.width + start) * 4
+      local row = upload.raw:sub(at + 1, at + (stop - start) * 4)
+      if row == string.rep(string.char(95, 135, 175, 255), stop - start) then solid = solid + 1 end
+      if row == string.rep(string.char(0, 0, 255, 255), stop - start) then thin = thin + 1 end
+    end
+    return { solid, thin }
+  end
+  wait_for(function() return upload ~= nil end)
+  eq(coverage(), { 6 * ch, 0 })
+  upload, faded = nil, true
+  ribbons.refresh()
+  wait_for(function() return upload ~= nil end)
+  eq(coverage(), { 3 * ch, 1 })
+  close()
+  vim.cmd("tabclose!")
+  kitty.cell_size, kitty.send, vim.o.columns = cell_size, send, columns
+  api.nvim_set_hl(0, "DiffRibbonsChange", saved_change)
+  api.nvim_set_hl(0, "DiffRibbonsFaded", saved_faded)
 end
 
 do

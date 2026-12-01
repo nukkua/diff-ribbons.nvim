@@ -14,6 +14,7 @@ local groups = {
   DiffRibbonsChange = "DiffChange",
   DiffRibbonsDelete = "DiffDelete",
   DiffRibbonsMoved = "DiffText",
+  DiffRibbonsFaded = "Comment",
   DiffRibbonsGutter = "Normal",
 }
 local palette, pixel_palette, palette_version = {}, {}, 0
@@ -34,8 +35,13 @@ local function colors()
         fill = ink ~= nil or ctermink ~= nil,
         cut = (bg ~= nil and ink ~= nil) or (ctermbg ~= nil and ctermink ~= nil),
       }
-      if name == "DiffRibbonsMoved" then
+      if name == "DiffRibbonsMoved" or name == "DiffRibbonsFaded" then
         ink, ctermink = ink or h.fg, ctermink or h.ctermfg
+      end
+      if name == "DiffRibbonsFaded" then
+        local normal = resolved("Normal")
+        ink, ctermink = ink or normal.fg, ctermink or normal.ctermfg
+        palette[name] = {}
       end
       pixel_palette[name] = ink and kitty.colors(ink) or nil
       api.nvim_set_hl(0, name .. "Ink", { fg = ink or h.fg, ctermfg = ctermink or h.ctermfg })
@@ -52,14 +58,16 @@ local function highlights()
 end
 
 highlights()
+function M.refresh()
+  colors()
+  for _, s in pairs(active) do s.refresh() end
+end
+
 api.nvim_create_autocmd("ColorScheme", {
   group = api.nvim_create_augroup("DiffRibbonsHighlights", { clear = true }),
   callback = function()
     highlights()
-    vim.schedule(function()
-      colors()
-      for _, s in pairs(active) do s.refresh() end
-    end)
+    vim.schedule(M.refresh)
   end,
 })
 
@@ -103,13 +111,38 @@ local function hunks(before, after, diffopt)
   return vim.text.diff(before, after, opts)
 end
 
+local function range(buf, first, count)
+  return { buf = buf, start = count == 0 and first or first - 1, count = count }
+end
+
+local function hunk_ranges(a, b, h, reversed)
+  local i, j = reversed and 3 or 1, reversed and 1 or 3
+  return { before = range(a, h[i], h[i + 1]), after = range(b, h[j], h[j + 1]) }
+end
+
+local function fits(count, bytes)
+  return count <= 25000 and bytes <= 2 * 1024 * 1024
+end
+
+local function diff_text(lines)
+  if #lines == 0 or (#lines == 1 and lines[1] == "") then return "" end
+  return table.concat(lines, "\n") .. "\n"
+end
+
+function M.get_hunks(before, after, diffopt)
+  if not fits(#before, 0) or not fits(#after, 0) then return {} end
+  local a, b = diff_text(before), diff_text(after)
+  if not fits(#before, #a) or not fits(#after, #b) then return {} end
+  return vim.tbl_map(function(h) return hunk_ranges(nil, nil, h) end, hunks(a, b, diffopt or vim.o.diffopt))
+end
+
 local function contents(buf)
   local count = api.nvim_buf_line_count(buf)
   -- Native diff still works when recomputing a second diff would be expensive.
-  if count > 25000 or api.nvim_buf_get_offset(buf, count) > 2 * 1024 * 1024 then return end
+  if not fits(count, api.nvim_buf_get_offset(buf, count)) then return end
   local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
   if count == 1 and lines[1] == "" then return "", {} end
-  return table.concat(lines, "\n") .. "\n", lines
+  return diff_text(lines), lines
 end
 
 local function alignment_key(flag)
@@ -240,7 +273,7 @@ local function span(v, first, count)
   return (first < v.first and v.top or row_at(v, first)), (last > v.last and limit or end_at(v, last)), 0
 end
 
-local function bands(changes, left, right)
+local function bands(changes, left, right, decorate)
   local result = {}
   for _, h in ipairs(changes) do
     local a, b, aa = span(left, h[1], h[2])
@@ -248,6 +281,11 @@ local function bands(changes, left, right)
     if aa == 0 or cc == 0 or aa ~= cc then
       local group = h.kind or (h[2] == 0 and "DiffRibbonsAdd"
         or h[4] == 0 and "DiffRibbonsDelete" or "DiffRibbonsChange")
+      local decoration = decorate and decorate(h)
+      if decoration and decoration.faded then
+        a, c = (a + b) / 2, (c + d) / 2
+        b, d, group = a, c, "DiffRibbonsFaded"
+      end
       result[#result + 1] = { a, b, c, d, group = group, hunk = h }
     end
   end
@@ -525,7 +563,9 @@ local function redraw(s)
   local origin
   cells, origin = surface(s, cells, height)
   local left, right = viewport(s.left, origin), viewport(s.right, origin)
-  local changes = bands(s.hunks, left, right)
+  local changes = bands(s.hunks, left, right, s.decorate and function(h)
+    return s.decorate(hunk_ranges(a, b, h, s.reversed))
+  end)
   vim.list_extend(changes, bands(s.moves, left, right))
   local pixels, reason = paint_pixels(s, changes, cells, origin, height)
   s.pixel_reason = reason
@@ -551,10 +591,6 @@ api.nvim_create_user_command("DiffRibbonsStatus", function()
   print("Diff ribbons: no active diff in this tab")
 end, { desc = "Show the diff ribbon renderer and any fallback reason" })
 
-local function range(buf, first, count)
-  return { buf = buf, start = count == 0 and first or first - 1, count = count }
-end
-
 local function invoke(s, direction, h)
   if s.closed or not h or not s.actions or not s.actions[direction] or vim.o.diffexpr ~= ""
     or not api.nvim_win_is_valid(s.before) or not api.nvim_win_is_valid(s.after)
@@ -562,8 +598,7 @@ local function invoke(s, direction, h)
   local a, b = api.nvim_win_get_buf(s.before), api.nvim_win_get_buf(s.after)
   if not vim.deep_equal(s.buffers, { a, api.nvim_buf_get_changedtick(a), b, api.nvim_buf_get_changedtick(b) })
     or s.diffopt ~= vim.o.diffopt then return end
-  local i, j = s.reversed and 3 or 1, s.reversed and 1 or 3
-  s.actions[direction]({ before = range(a, h[i], h[i + 1]), after = range(b, h[j], h[j + 1]) })
+  s.actions[direction](hunk_ranges(a, b, h, s.reversed))
   return true
 end
 
@@ -666,6 +701,7 @@ function M.attach(before, after, opts)
   active[before] = s
   s.close = function() detach(s) end
   s.actions = opts and opts.actions
+  s.decorate = opts and opts.decorate
   if s.actions then setup_actions() end
 
   local wo = vim.wo[win]
