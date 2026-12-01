@@ -531,6 +531,54 @@ end
 
 do
   local kitty = require("diff_ribbons.kitty")
+  local cell_size, send, columns = kitty.cell_size, kitty.send, vim.o.columns
+  local saved_change = api.nvim_get_hl(0, { name = "DiffRibbonsChange" })
+  local saved_faded = api.nvim_get_hl(0, { name = "DiffRibbonsFaded" })
+  local cw, ch = 11, 23
+  local upload
+  kitty.cell_size = function() return cw, ch end
+  kitty.send = function(_, raw, _, col, width, height)
+    upload = { raw = raw, col = col, width = width, height = height }
+    return true
+  end
+  vim.o.columns = 174
+  api.nvim_set_hl(0, "DiffRibbonsChange", { bg = 0x5f87af })
+  api.nvim_set_hl(0, "DiffRibbonsFaded", { fg = 0x0000ff })
+  local before, after = pair(
+    { "same", "legacy a", "legacy b", "legacy c", "middle", "same", "legacy x", "legacy y", "legacy z", "end" },
+    { "same", "strict a", "strict b", "strict c", "middle", "same", "verbose x", "verbose y", "verbose z", "end" })
+  local faded = false
+  local close = assert(ribbons.attach(before, after, { decorate = function(h)
+    if faded and h.after.start == 6 then return { faded = true } end
+  end }))
+  local gap = gutter()
+  local function coverage()
+    local start = (api.nvim_win_get_position(gap)[2] - 1 - upload.col) * cw
+    local stop = start + (api.nvim_win_get_width(gap) + 2) * cw
+    local solid, thin = 0, 0
+    for y = 0, upload.height - 1 do
+      local at = (y * upload.width + start) * 4
+      local row = upload.raw:sub(at + 1, at + (stop - start) * 4)
+      if row == string.rep(string.char(95, 135, 175, 255), stop - start) then solid = solid + 1 end
+      if row == string.rep(string.char(0, 0, 255, 255), stop - start) then thin = thin + 1 end
+    end
+    return { solid, thin }
+  end
+  wait_for(function() return upload ~= nil end)
+  eq(coverage(), { 6 * ch, 0 })
+  upload, faded = nil, true
+  ribbons.refresh()
+  wait_for(function() return upload ~= nil end)
+  eq(coverage(), { 3 * ch, 1 })
+  close()
+  vim.cmd("tabclose!")
+  kitty.cell_size, kitty.send, vim.o.columns = cell_size, send, columns
+  api.nvim_set_hl(0, "DiffRibbonsChange", saved_change)
+  api.nvim_set_hl(0, "DiffRibbonsFaded", saved_faded)
+end
+
+do
+  local kitty = require("diff_ribbons.kitty")
   local cell_size, send = kitty.cell_size, kitty.send
   local raw
   kitty.cell_size = function() return 5, 9 end
