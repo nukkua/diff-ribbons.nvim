@@ -118,6 +118,15 @@ do
     end
   end
   assert(antialias, "sloping edges lack pixel coverage")
+  local thin = kitty.bitmap({ { 2.5, 2.5, 4, 4, group = "faded" } }, 20, height, 3, 5, ch, { faded = color })
+  local function ink_count(image)
+    local count = 0
+    for i = 4, #image, 4 do
+      if image:byte(i) > 0 then count = count + 1 end
+    end
+    return count
+  end
+  assert(ink_count(thin) > 0 and ink_count(thin) < ink_count(raw) / 4, "faded pixel band is not a hairline")
 
   local spans = {
     { 3, 6, 5, 7, group = "change" },
@@ -297,6 +306,31 @@ end
 ribbons.setup({ kitty = false })
 
 do
+  eq(ribbons.get_hunks({ "" }, { "new" }, ""), {
+    { before = { start = 0, count = 0 }, after = { start = 0, count = 1 } },
+  })
+  eq(ribbons.get_hunks({ "A" }, { "a" }, "icase"), {})
+  local old, new = { "old", "old", "same", "last" }, { "new", "new", "same", "different" }
+  local before, after, old_buf, new_buf = pair(old, new)
+  local faded
+  local close = assert(ribbons.attach(before, after, { decorate = function(h)
+    eq({ h.before.buf, h.after.buf }, { old_buf, new_buf })
+    if h.before.start == 0 then return { faded = faded } end
+  end }))
+  local _, buf = gutter()
+  wait_for(function() return #marks(buf, "Change") > 0 end)
+  faded = true
+  ribbons.refresh()
+  wait_for(function() return #marks(buf, "Faded") > 0 end)
+  assert(#marks(buf, "Change") > 0, "undecorated hunk disappeared")
+  faded = false
+  ribbons.refresh()
+  wait_for(function() return #marks(buf, "Faded") == 0 end)
+  close()
+  vim.cmd("tabclose!")
+end
+
+do
   local before, after = pair({ "start", "one", "two", "three", "four", "five", "end" }, { "start", "end" })
   vim.wo[before].number, vim.wo[after].number = true, true
   vim.wo[after].signcolumn, vim.wo[after].foldcolumn, vim.wo[after].statuscolumn = "yes", "1", "%l"
@@ -453,6 +487,7 @@ do
   vim.cmd.colorscheme("habamax")
   eq(api.nvim_get_hl(0, { name = "DiffRibbonsAdd" }).link, "DiffAdd")
   eq(api.nvim_get_hl(0, { name = "DiffRibbonsMoved" }).link, "DiffText")
+  eq(api.nvim_get_hl(0, { name = "DiffRibbonsFaded" }).link, "Comment")
   local group = api.nvim_create_augroup("TestRibbonColors", { clear = true })
   api.nvim_create_autocmd("ColorScheme", {
     group = group, callback = function() api.nvim_set_hl(0, "DiffRibbonsAdd", { bg = "#12ab34" }) end,
